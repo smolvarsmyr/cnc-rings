@@ -19,6 +19,7 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 import generate_sheets as gs
 import send_queue
 import smb_share
+import workspace
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 # Set by the Docker build to the git commit; shown in the page header.
@@ -133,6 +134,12 @@ def job_from_request() -> tuple[gs.Job, dict]:
     return job, data
 
 
+def remember(job: gs.Job, data: dict, name: str, action: str) -> None:
+    """Add an export to the code history."""
+    workspace.record(str(data.get("codes", "")), job.codes, name, str(data.get("name") or "").strip(),
+                     str(data.get("preset") or ""), vars(job.settings), action)
+
+
 def snap_targets(job: gs.Job, sheet: gs.Sheet) -> dict:
     """What the measuring tool in the preview snaps to, in the preview's coordinates (Y down): points with
     what they are, and lines."""
@@ -183,13 +190,17 @@ def download():
     if fmt == "zip":
         formats = {"svg", "dxf", "gcode"} | ({"dwg"} if data.get("dwg") and gs.dwg_available() else set())
         payload, filename = gs.zip_files(gs.job_files(job, name, formats)), f"{name}.zip"
+        remember(job, data, name, "All sheets (.zip)")
     elif fmt in ("svg", "dxf", "dwg", "gcode"):
         number, files = sheet_files_from_request(job, data, name, fmt)
+        selected = fmt == "gcode" and data.get("plates") is not None
+        label = "G-code" if fmt == "gcode" else fmt.upper()
+        remember(job, data, name, f"{label} sheet {number}" + (" (selected plates)" if selected else ""))
         if len(files) == 1:
             filename, payload = next(iter(files.items()))
         else:  # one G-code file per tool
-            selected = "_selected" if data.get("plates") is not None else ""
-            payload, filename, fmt = gs.zip_files(files), f"{name}_sheet{number:02d}_gcode{selected}.zip", "zip"
+            suffix = "_selected" if selected else ""
+            payload, filename, fmt = gs.zip_files(files), f"{name}_sheet{number:02d}_gcode{suffix}.zip", "zip"
     else:
         raise ValueError(f"Unknown format '{fmt}'")
     return Response(payload, mimetype=MIME[fmt], headers={"Content-Disposition": f'attachment; filename="{filename}"'})
@@ -225,7 +236,9 @@ def send_smb():
     job, data = job_from_request()
     name = name_from_request(job, data)
     number, files = sheet_files_from_request(job, data, name, "gcode")
-    job_id = send_queue.enqueue(files, f"{name} sheet {number}" + (" (selected plates)" if data.get("plates") is not None else ""))
+    selected = " (selected plates)" if data.get("plates") is not None else ""
+    job_id = send_queue.enqueue(files, f"{name} sheet {number}{selected}")
+    remember(job, data, name, f"Sent to CNC sheet {number}{selected}")
     send_queue.deliver(manual=True)
     waiting = next((j for j in send_queue.jobs() if j["id"] == job_id), None)
     if waiting is None:
@@ -262,6 +275,44 @@ def gcode_of_sheet():
     job, data = job_from_request()
     _, files = sheet_files_from_request(job, data, name_from_request(job, data), "gcode")
     return jsonify(files={name: payload.decode("ascii") for name, payload in files.items()})
+
+
+# The workspace shared by every device, and the code history.
+
+@app.get("/api/workspace")
+def get_workspace():
+    """The shared workspace. With ?since=VERSION and nothing newer, only the version numbers, so the browsers
+    can check often without sending the whole form each time."""
+    data = workspace.load_workspace()
+    out = {"version": data["version"], "client": data["client"], "history": workspace.history_version()}
+    since = request.args.get("since", type=int)
+    if since is None or data["version"] != since:
+        out["state"] = data["state"]
+    return jsonify(out)
+
+
+@app.put("/api/workspace")
+def put_workspace():
+    body = request.get_json(force=True)
+    data = workspace.save_workspace(body.get("state"), body.get("client", ""))
+    return jsonify(version=data["version"], history=workspace.history_version())
+
+
+@app.get("/api/history")
+def history():
+    return jsonify(entries=workspace.load_history(), version=workspace.history_version())
+
+
+@app.delete("/api/history/<entry_id>")
+def remove_history(entry_id: str):
+    workspace.remove(entry_id)
+    return jsonify(entries=workspace.load_history(), version=workspace.history_version())
+
+
+@app.delete("/api/history")
+def clear_history():
+    workspace.clear()
+    return jsonify(entries=[], version=workspace.history_version())
 
 
 # The files on the CNC share. Paths are relative to the share, with / between folders.

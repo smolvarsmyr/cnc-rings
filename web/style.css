@@ -240,6 +240,21 @@ button.link:hover { text-decoration: underline; }
 .queue-list .job-files { list-style: none; margin: 2px 0 0 12px; padding: 0; font-size: 12px; }
 .queue-list .error { color: var(--muted); font-size: 12px; margin-top: 2px; }
 
+.codes-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.codes-head button { padding: 2px 8px; font-size: 12px; }
+.history-dialog { width: min(640px, calc(100vw - 32px)); }
+.history-dialog input[type="search"] { width: 100%; margin-top: 8px; }
+.history-list { list-style: none; margin: 8px 0; padding: 0; max-height: 60vh; overflow-y: auto; }
+.history-list > li { padding: 8px 0; border-bottom: 1px solid var(--border); display: grid; gap: 2px; }
+.history-list .head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.history-list .when { color: var(--muted); font-size: 12px; margin-left: auto; }
+.history-list .codes-text { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px;
+  white-space: pre-wrap; word-break: break-word; max-height: 4.5em; overflow: hidden; }
+.history-list .meta { color: var(--muted); font-size: 12px; }
+.history-list .buttons { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.history-list .buttons .remove { margin-left: auto; }
+.history-list .empty { color: var(--muted); }
+
 .files-dialog { width: min(980px, calc(100vw - 32px)); height: min(720px, calc(100vh - 48px)); }
 .files-dialog[open] { display: flex; flex-direction: column; gap: 8px; }
 .files-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

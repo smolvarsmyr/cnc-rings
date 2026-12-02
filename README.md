@@ -40,6 +40,22 @@ python3 -m venv .venv
   - **Esc** clears the measurement; Esc again turns the tool off.
 - Download the SVG, DXF or G-code of the sheet on screen, or a zip of all sheets. The zip also contains `*_plates.csv`, which lists the sheet, row and column of each code, and `*_settings.json`.
 
+### Carrying on from another device
+
+Every computer, phone or tablet that opens the same installation shares one workspace: the codes, file name, preset, settings, the sheet on screen, and the rings picked under **Select plates**. Changes are saved on the server as you make them, and every open page picks up the newest version within a few seconds, and again as soon as it is brought back to the front. So you can set up a run on the workshop PC and finish it on your phone. Zoom, pan and the measuring tool stay per device.
+
+- **The last change wins.** If two devices edit at the same time, the one that changed something last is what both end up showing.
+- **Where it is kept:** `workspace.json` in the data folder (the Docker volume, or the repo folder when you run from the code). Each browser also keeps its own copy, used when the server can't be reached.
+
+### Code history
+
+**History…** next to *Codes* lists the codes that were downloaded or sent to the CNC, newest first, from every device using the installation:
+
+- **Entries:** each one shows the file name, how many codes and which, when, the preset, and what was done with them (e.g. *G-code sheet 2*, *Sent to CNC sheet 1*). Downloading several files of the same codes with the same settings updates one entry rather than adding a new one each time.
+- **Finding a code:** the search box also finds codes inside ranges, so searching `PL51` finds the run `PL37..PM02`.
+- **Using an entry:** **Use codes** puts the codes and file name back in the form. **Use with settings** also restores the settings they were made with.
+- **Cleaning up:** **Remove** deletes one entry, and **Clear history** all of them, on every device. The newest 200 entries are kept, in `history.json` in the data folder.
+
 ## Command line
 
 ```sh
@@ -262,6 +278,7 @@ To make your own font, either:
 - `webapp.py` and `web/`: the web interface (Flask).
 - `smb_share.py`: sending G-code to a Windows or Samba share (pysmb, SMB1 and SMB2), and browsing and managing its files.
 - `web/viewer.js`: the G-code viewer and simulation.
+- `workspace.py`: the workspace shared between devices, and the code history.
 - `send_queue.py`: the queue that holds G-code while the share is offline, and the thread that delivers it.
 - `presets.default.json`: the presets a new installation starts with. Saved presets go to `presets.json`.
 - `tests/`: smoke tests that gate every release.
