@@ -6,3 +6,5 @@ presets.json
 gcodeexamples/
 smb.json
 queue/
+workspace.json
+history.json

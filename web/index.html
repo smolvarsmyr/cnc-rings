@@ -24,7 +24,10 @@
   <main>
     <aside class="settings">
       <section class="codes">
-        <label for="codes" class="block-label">Codes</label>
+        <div class="codes-head">
+          <label for="codes" class="block-label">Codes</label>
+          <button type="button" id="history-open" class="quiet" title="Codes downloaded or sent to the CNC before, on any device">History…</button>
+        </div>
         <textarea id="codes" rows="6" spellcheck="false" placeholder="PL37..PM02"></textarea>
         <p class="help">One per line or separated by commas or spaces. Ranges: <code>PL37..PM02</code> or <code>PL37-PM02</code>.</p>
         <div id="codes-fields"></div>
@@ -129,6 +132,18 @@
     <div id="queue-result" class="message" hidden></div>
     <div class="dialog-buttons">
       <button type="button" id="queue-send" class="primary">Send now</button>
+      <span class="spacer"></span>
+      <button type="button" class="quiet" data-close>Close</button>
+    </div>
+  </dialog>
+
+  <dialog id="history-dialog" class="history-dialog">
+    <h2>Code history</h2>
+    <p class="help">Codes that were downloaded or sent to the CNC, newest first, from every device using this installation. <b>Use codes</b> puts the codes and file name in the form; <b>Use with settings</b> also restores the settings they were made with.</p>
+    <input type="search" id="history-filter" placeholder="Find a code or name…" spellcheck="false">
+    <ul id="history-list" class="history-list"></ul>
+    <div class="dialog-buttons">
+      <button type="button" id="history-clear" class="quiet">Clear history</button>
       <span class="spacer"></span>
       <button type="button" class="quiet" data-close>Close</button>
     </div>

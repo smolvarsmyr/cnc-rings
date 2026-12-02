@@ -284,7 +284,9 @@ function onChange() {
   timer = setTimeout(generate, 250);
 }
 
-const payload = (extra = {}) => ({ settings: readSettings(), codes: $("#codes").value, name: $("#name").value, ...extra });
+const payload = (extra = {}) => ({
+  settings: readSettings(), codes: $("#codes").value, name: $("#name").value, preset: state.preset, ...extra,
+});
 
 async function generate() {
   const id = ++state.requestId;
@@ -317,6 +319,7 @@ function renderTabs() {
       state.sheet = i;
       renderTabs();
       renderSheet();
+      saveLocal();
     });
     return button;
   })));
@@ -508,6 +511,7 @@ function setSelecting(on) {
   if (on && measure.on) setMeasuring(false);
   selection.on = on;
   renderPlateSelection();
+  saveLocal();
 }
 
 function toggleSelected(rect) {
@@ -515,6 +519,7 @@ function toggleSelected(rect) {
   const key = `${rect.dataset.row}:${rect.dataset.col}`;
   if (!selection.plates.delete(key)) selection.plates.add(key);
   renderPlateSelection();
+  saveLocal();
 }
 
 /** Rings a dragged box touches, as row:column keys. */
@@ -559,6 +564,7 @@ function finishSelectBox(apply) {
       if (selection.box.remove) selection.plates.delete(key);
       else selection.plates.add(key);
     }
+    saveLocal();
   }
   selection.box = null;
   $("#preview .select-box")?.remove();
@@ -571,10 +577,12 @@ function setupSelection() {
   $("#select-all").addEventListener("click", () => {
     selection.plates = new Set(platesWithCode().map((p) => `${p.row}:${p.col}`));
     renderPlateSelection();
+    saveLocal();
   });
   $("#select-none").addEventListener("click", () => {
     selection.plates.clear();
     renderPlateSelection();
+    saveLocal();
   });
 }
 
@@ -1098,14 +1106,45 @@ async function download(format) {
   }
 }
 
-function saveLocal() {
+// ---------------------------------------------------------------- shared workspace
+
+// The form, the sheet on screen and the picked rings are saved on the server as they change, and every page
+// checks for a newer version every few seconds: work started on one device can be finished on another. The last
+// change wins. localStorage keeps a copy for when the server can't be reached.
+
+const SYNC_INTERVAL = 2000; // ms between checks while the page is visible
+
+const sync = {
+  client: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  version: -1, // the server's version this page shows
+  timer: null, // a save waiting to go out
+  pushing: false,
+  unsent: false, // the last save failed: send again before taking anything from the server
+  applying: false, // showing another device's changes: don't save them back
+};
+
+/** Everything another device needs to carry on where this one is. */
+function snapshot() {
+  return {
+    settings: readSettings(), codes: $("#codes").value, name: $("#name").value, preset: state.preset,
+    sheet: state.sheet, selecting: selection.on, plates: [...selection.plates],
+  };
+}
+
+function storeLocal(snap) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      settings: readSettings(), codes: $("#codes").value, name: $("#name").value, preset: state.preset,
-    }));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(snap));
   } catch {
     // storage unavailable: the page still works, it just forgets on reload
   }
+}
+
+/** Called after every change: keep it in this browser and send it to the server shortly. */
+function saveLocal() {
+  if (sync.applying || !state.schema) return;
+  storeLocal(snapshot());
+  clearTimeout(sync.timer);
+  sync.timer = setTimeout(pushWorkspace, 300);
 }
 
 function loadLocal() {
@@ -1113,6 +1152,184 @@ function loadLocal() {
     return JSON.parse(localStorage.getItem(STORAGE_KEY));
   } catch {
     return null;
+  }
+}
+
+async function pushWorkspace() {
+  sync.timer = null;
+  if (sync.pushing) { // one save at a time, so they arrive in order
+    sync.timer = setTimeout(pushWorkspace, 300);
+    return;
+  }
+  sync.pushing = true;
+  try {
+    const result = await getJSON("/api/workspace", { method: "PUT", body: { client: sync.client, state: snapshot() } });
+    sync.version = result.version;
+    sync.unsent = false;
+    noteHistory(result.history);
+  } catch {
+    sync.unsent = true; // offline: the next check tries again
+  } finally {
+    sync.pushing = false;
+  }
+}
+
+async function pollWorkspace() {
+  if (document.hidden || sync.timer || sync.pushing) return;
+  if (sync.unsent) {
+    await pushWorkspace();
+    return;
+  }
+  try {
+    const result = await getJSON(`/api/workspace?since=${sync.version}`);
+    noteHistory(result.history);
+    // Changed here while the request was out: that change goes to the server and wins.
+    if (sync.timer || sync.pushing || result.version === sync.version || !("state" in result)) return;
+    sync.version = result.version;
+    if (result.state && result.client !== sync.client) await applyWorkspace(result.state);
+  } catch {
+    // server unreachable for a moment: try again at the next check
+  }
+}
+
+/** Show a workspace saved by another device (or by this one before a reload). */
+async function applyWorkspace(saved) {
+  if (!saved?.settings) return;
+  if (saved.preset && !(saved.preset in state.presets)) {
+    try {
+      state.presets = await getJSON("/api/presets"); // saved on the other device
+    } catch {
+      // keep the list we have
+    }
+  }
+  sync.applying = true;
+  try {
+    writeSettings(saved.settings);
+    if ($("#codes").value !== (saved.codes ?? "")) $("#codes").value = saved.codes ?? "";
+    if ($("#name").value !== (saved.name ?? "")) $("#name").value = saved.name ?? "";
+    state.preset = saved.preset ?? "";
+    renderPresets();
+    state.sheet = Math.max(0, Number(saved.sheet) || 0);
+    selection.plates = new Set(Array.isArray(saved.plates) ? saved.plates : []);
+    if (Boolean(saved.selecting) !== selection.on) setSelecting(Boolean(saved.selecting));
+  } finally {
+    sync.applying = false;
+  }
+  storeLocal(snapshot());
+  clearTimeout(timer);
+  await generate();
+}
+
+function setupSync() {
+  setInterval(pollWorkspace, SYNC_INTERVAL);
+  document.addEventListener("visibilitychange", async () => {
+    if (document.hidden) return;
+    try {
+      state.presets = await getJSON("/api/presets"); // may have changed on another device meanwhile
+      renderPresets();
+    } catch {
+      // keep the list we have
+    }
+    pollWorkspace();
+  });
+}
+
+// ---------------------------------------------------------------- code history
+
+const codeHistory = { entries: [], version: null };
+
+/** The server says which version of the history it has; fetch it again if the dialog shows an older one. */
+function noteHistory(version) {
+  if (version === undefined || version === codeHistory.version) return;
+  codeHistory.version = version;
+  if ($("#history-dialog").open) loadHistory();
+}
+
+async function loadHistory() {
+  try {
+    const result = await getJSON("/api/history");
+    codeHistory.entries = result.entries;
+    codeHistory.version = result.version;
+  } catch (err) {
+    $("#history-list").replaceChildren(el("li", { class: "empty" }, `Could not load the history: ${err.message}`));
+    return;
+  }
+  renderHistory();
+}
+
+function renderHistory() {
+  const query = $("#history-filter").value.trim().toUpperCase();
+  const matches = (e) => !query || [e.text, e.name, ...(e.codes ?? [])].some((t) => String(t ?? "").toUpperCase().includes(query));
+  const entries = codeHistory.entries.filter(matches);
+  $("#history-clear").disabled = !codeHistory.entries.length;
+  if (!entries.length) {
+    $("#history-list").replaceChildren(el("li", { class: "empty" },
+      codeHistory.entries.length ? "No entry matches." : "Nothing yet. Codes appear here when they are downloaded or sent to the CNC."));
+    return;
+  }
+  $("#history-list").replaceChildren(...entries.map((entry) => {
+    const use = el("button", { type: "button", class: "primary" }, "Use codes");
+    const useAll = el("button", { type: "button" }, "Use with settings");
+    const remove = el("button", { type: "button", class: "quiet remove" }, "Remove");
+    use.addEventListener("click", () => useHistory(entry, false));
+    useAll.addEventListener("click", () => useHistory(entry, true));
+    remove.addEventListener("click", () => removeHistory(entry));
+    const range = entry.count === 1 ? entry.first : `${entry.first} – ${entry.last}`;
+    const meta = [entry.preset ? `Preset: ${entry.preset}` : "No preset", (entry.actions ?? []).join(", ")].filter(Boolean);
+    return el("li", {},
+      el("div", { class: "head" },
+        el("b", {}, entry.name),
+        el("span", {}, `${entry.count} code${entry.count === 1 ? "" : "s"}: ${range}`),
+        el("span", { class: "when" }, new Date(entry.time * 1000).toLocaleString())),
+      el("div", { class: "codes-text" }, entry.text),
+      el("div", { class: "meta" }, meta.join(" · ")),
+      el("div", { class: "buttons" }, use, useAll, remove));
+  }));
+}
+
+async function openHistory() {
+  $("#history-filter").value = "";
+  $("#history-list").replaceChildren(el("li", { class: "empty" }, "Loading…"));
+  $("#history-dialog").showModal();
+  await loadHistory();
+}
+
+/** Put an earlier run back in the form, optionally with the settings it was made with. */
+function useHistory(entry, withSettings) {
+  $("#codes").value = entry.text;
+  $("#name").value = entry.custom_name ?? "";
+  if (withSettings && entry.settings) {
+    writeSettings(entry.settings);
+    state.preset = entry.preset in state.presets ? entry.preset : "";
+    renderPresets();
+    state.view = null;
+  }
+  state.sheet = 0;
+  selection.plates.clear();
+  $("#history-dialog").close();
+  onChange();
+}
+
+async function removeHistory(entry) {
+  try {
+    const result = await getJSON(`/api/history/${encodeURIComponent(entry.id)}`, { method: "DELETE" });
+    codeHistory.entries = result.entries;
+    codeHistory.version = result.version;
+    renderHistory();
+  } catch (err) {
+    showMessages([], err.message);
+  }
+}
+
+async function clearHistory() {
+  if (!confirm("Remove every entry from the code history, on all devices?")) return;
+  try {
+    const result = await getJSON("/api/history", { method: "DELETE" });
+    codeHistory.entries = result.entries;
+    codeHistory.version = result.version;
+    renderHistory();
+  } catch (err) {
+    showMessages([], err.message);
   }
 }
 
@@ -1129,12 +1346,23 @@ async function init() {
   $('[data-download="dwg"]').hidden = !state.schema.dwg;
   $("#version").textContent = state.schema.version;
 
-  const saved = loadLocal();
+  // Carry on with what any device last worked on, or with what this browser kept if the server has nothing.
+  let remote = null;
+  try {
+    remote = await getJSON("/api/workspace");
+    sync.version = remote.version;
+  } catch {
+    // older server or no connection: this browser's copy
+  }
+  const saved = remote?.state?.settings ? remote.state : loadLocal();
   if (saved?.settings) {
     writeSettings(saved.settings);
     $("#codes").value = saved.codes ?? "";
     $("#name").value = saved.name ?? "";
     state.preset = saved.preset ?? "";
+    state.sheet = Math.max(0, Number(saved.sheet) || 0);
+    selection.plates = new Set(Array.isArray(saved.plates) ? saved.plates : []);
+    selection.on = Boolean(saved.selecting);
   } else {
     state.preset = Object.keys(state.presets)[0] ?? "";
     writeSettings(state.presets[state.preset] ?? {});
@@ -1184,6 +1412,12 @@ async function init() {
   setupPreview();
   setupMeasure();
   setupSelection();
+  renderPlateSelection();
+  $("#history-open").addEventListener("click", openHistory);
+  $("#history-filter").addEventListener("input", renderHistory);
+  $("#history-clear").addEventListener("click", clearHistory);
+  if (!remote?.state?.settings) saveLocal(); // the first device: share what it starts with
+  setupSync();
   generate();
 }
 
