@@ -108,7 +108,14 @@ FIELDS = (
     Field("sheet_width", 600.0, "mm", "Sheet", "Sheet width", minimum=1),
     Field("sheet_height", 600.0, "mm", "Sheet", "Sheet height", minimum=1),
     Field("margin", 12.0, "mm", "Sheet", "Minimum margin",
-          "Kept free along every edge. The plate grid is centred on the sheet.", minimum=0),
+          "Kept free along every edge without a margin of its own below.", minimum=0),
+    Field("margin_left", None, "auto_mm", "Sheet", "Left margin",
+          "Empty = automatic: at least the minimum margin. Fill in one side to put the plates exactly that far from "
+          "that edge, e.g. to use the rest of a partly used sheet. With both or neither of two opposite sides filled "
+          "in, the plates are centred between them.", minimum=0),
+    Field("margin_right", None, "auto_mm", "Sheet", "Right margin", minimum=0),
+    Field("margin_top", None, "auto_mm", "Sheet", "Top margin", minimum=0),
+    Field("margin_bottom", None, "auto_mm", "Sheet", "Bottom margin", minimum=0),
     Field("sheet_outline", True, "bool", "Sheet", "Draw sheet outline", "Reference rectangle on the SHEET layer."),
     Field("sheet_colour", "#151515", "colour", "Sheet", "Sheet colour",
           "Colour of the material, for the preview only. The files keep their layer colours."),
@@ -457,16 +464,33 @@ class CodeShape:
     height: float  # and along Y
 
 
+def available_space(s: SimpleNamespace) -> tuple[float, float]:
+    """Width and height inside the margins."""
+    def margin(side: str) -> float:
+        own = getattr(s, f"margin_{side}")
+        return s.margin if own is None else own
+    return (s.sheet_width - margin("left") - margin("right"), s.sheet_height - margin("bottom") - margin("top"))
+
+
+def _grid_start(size: float, used: float, near: float | None, far: float | None) -> float:
+    """Where the grid starts along one axis: against the side whose margin is set, otherwise centred."""
+    if near is not None and far is None:
+        return near
+    if far is not None and near is None:
+        return size - far - used
+    return ((near or 0.0) + size - (far or 0.0) - used) / 2
+
+
 def compute_grid(s: SimpleNamespace) -> Grid:
-    avail_w = s.sheet_width - 2 * s.margin
-    avail_h = s.sheet_height - 2 * s.margin
+    avail_w, avail_h = available_space(s)
     cols = s.columns or int((avail_w + EPS) // s.plate_width)
     rows = s.rows or int((avail_h + EPS) // s.plate_height)
     if cols < 1 or rows < 1:
         raise ValueError(f"No plates fit: {s.plate_width:g} x {s.plate_height:g} mm plates, "
-                         f"but only {avail_w:g} x {avail_h:g} mm inside the margins")
-    w, h = cols * s.plate_width, rows * s.plate_height
-    return Grid((s.sheet_width - w) / 2, (s.sheet_height - h) / 2, cols, rows, s.plate_width, s.plate_height)
+                         f"but only {max(avail_w, 0):g} x {max(avail_h, 0):g} mm inside the margins")
+    return Grid(_grid_start(s.sheet_width, cols * s.plate_width, s.margin_left, s.margin_right),
+                _grid_start(s.sheet_height, rows * s.plate_height, s.margin_bottom, s.margin_top),
+                cols, rows, s.plate_width, s.plate_height)
 
 
 def shape_code(code: str, s: SimpleNamespace, font: StrokeFont) -> tuple[CodeShape, set[str]]:
@@ -592,10 +616,11 @@ def build_job(codes: list[str], s: SimpleNamespace, font: StrokeFont | None = No
     grid = compute_grid(s)
     warnings: list[str] = []
 
-    avail_w, avail_h = s.sheet_width - 2 * s.margin, s.sheet_height - 2 * s.margin
+    avail_w, avail_h = available_space(s)
     if grid.width > avail_w + EPS or grid.height > avail_h + EPS:
         warnings.append(f"The plate grid ({grid.width:g} x {grid.height:g} mm) is larger than the space inside "
-                        f"the margins ({avail_w:g} x {avail_h:g} mm).")
+                        f"the margins ({max(avail_w, 0):g} x {max(avail_h, 0):g} mm). Set columns and rows to 0 "
+                        "to use as many plates as fit.")
 
     skip_all = {tuple(c) for c in s.skip_cells}
     skipped = sorted(c for c in skip_all if c[0] <= grid.rows and c[1] <= grid.cols)
