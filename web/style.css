@@ -168,6 +168,11 @@ details.group > summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 .preview .layer-GRID { stroke: var(--grid); stroke-width: .5; }
 .preview .layer-STAPLES { stroke: var(--staples); stroke-width: .5; fill: rgba(255, 176, 32, .25); }
 .preview .layer-SHEET { stroke: var(--outline); stroke-width: .8; }
+.preview .other-staples { fill: rgba(168, 85, 247, .35); stroke: #a855f7; stroke-width: .8; pointer-events: none; }
+.preview .plate.holed { fill: rgba(168, 85, 247, .18); stroke: #a855f7; stroke-width: .8; }
+.staples-from select { max-width: 180px; font-size: 12px; padding: 2px 4px; }
+.staples-from-info { color: #a855f7; }
+.staples-from-info[hidden] { display: none; }
 .preview .plate { fill: transparent; stroke: none; cursor: pointer; }
 .preview .plate:hover { fill: rgba(127, 176, 255, .14); stroke: var(--grid); stroke-width: 1.2; }
 .preview .plate.skipped { fill: url(#skip-hatch); }

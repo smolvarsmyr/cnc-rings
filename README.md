@@ -34,6 +34,7 @@ python3 -m venv .venv
 - **Sheet colour** and **Text colour** set how the preview looks, for example white paint on black acrylic. They are saved with the preset, and the files keep their own layer colours.
 - **Margins:** *Minimum margin* applies to every edge, with the plates centred on the sheet. Fill in *Left*, *Right*, *Top* or *Bottom margin* to give an edge its own, for example to use the rest of a partly used sheet or to put different ring types on one sheet. With one of two opposite sides filled in, the plates start exactly that far from that edge; with both, they are centred between them. Set *Columns* and *Rows* to 0 to fill the space that is left.
 - Click a plate in the preview to skip it for staples, or fill in rows × columns under *Skipped plates*.
+- **Show staples of** (below the preview) also shows the staple holes of another preset, in purple, for using a sheet again that was stapled for other rings. Plates with such a hole are marked and their codes listed, so you can skip them. When the sheets differ in size, they are lined up at the G-code origin corner. **Measure** snaps to these holes too. They are only in the preview: the files don't change.
 - Scroll to zoom, drag to pan, double-click to fit.
 - **Measure** (or the M key) measures distances on the sheet, for example from a corner to a staple hole:
   - **Snapping:** the cursor snaps to sheet and plate corners, plate centres, staple hole and slot centres, and slot ends. Away from those, it snaps onto the grid lines and sheet edges. Hold Shift for a free point.

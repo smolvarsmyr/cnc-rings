@@ -585,6 +585,29 @@ def plate_staples(s: SimpleNamespace, grid: Grid, cells: list[tuple[int, int]]) 
     return shapes
 
 
+def staples_of(other: SimpleNamespace, s: SimpleNamespace) -> list[Shape]:
+    """The staple holes a sheet made with the settings ``other`` has, in the coordinates of a sheet made with
+    ``s``. Sheets of different sizes are lined up at the G-code origin of ``s``, where both are zeroed."""
+    grid = compute_grid(other)
+    skipped = sorted((r, c) for r, c in {tuple(c) for c in other.skip_cells} if r <= grid.rows and c <= grid.cols)
+    ox, oy = gcode_origin(s)
+    px, py = gcode_origin(SimpleNamespace(**{**vars(other), "gcode_origin": s.gcode_origin}))
+    dx, dy = ox - px, oy - py
+
+    def moved(p: Point) -> Point:
+        return p[0] + dx, p[1] + dy
+
+    return [Circle(moved(h.center), h.radius) if isinstance(h, Circle) else Slot(moved(h.a), moved(h.b), h.radius)
+            for h in edge_staples(other, grid) + plate_staples(other, grid, skipped)]
+
+
+def plates_hit(sheet: Sheet, holes: list[Shape]) -> list[Plate]:
+    """The plates that are not skipped and have one of these holes in them."""
+    boxes = [shape_bbox(hole) for hole in holes]
+    return [p for p in sheet.plates if not p.skipped
+            and any(_overlaps(box, (p.rect[0], p.rect[1], p.rect[0] + p.rect[2], p.rect[1] + p.rect[3])) for box in boxes)]
+
+
 def shape_bbox(shape: Shape) -> tuple[float, float, float, float]:
     if isinstance(shape, Circle):
         (x, y), r = shape.center, shape.radius

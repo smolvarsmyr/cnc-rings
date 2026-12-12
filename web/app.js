@@ -11,6 +11,7 @@ const state = {
   preset: "",
   result: null, // last /api/generate response
   sheet: 0, // index of the sheet shown
+  staplesFrom: "", // preset whose staple holes are shown too, "" = none
   view: null, // viewBox [x, y, w, h] while zoomed or panned, null = fit
   requestId: 0,
 };
@@ -217,6 +218,11 @@ function renderPresets() {
     el("option", { value: "" }, "(no preset)"),
     ...Object.keys(state.presets).map((name) => el("option", { value: name }, name)));
   $("#preset").value = state.preset;
+  if (!(state.staplesFrom in state.presets)) state.staplesFrom = "";
+  $("#staples-from").replaceChildren(
+    el("option", { value: "" }, "this preset only"),
+    ...Object.keys(state.presets).map((name) => el("option", { value: name }, name)));
+  $("#staples-from").value = state.staplesFrom;
   updateDirty();
 }
 
@@ -292,7 +298,7 @@ async function generate() {
   const id = ++state.requestId;
   $("#status").textContent = "Updating…";
   try {
-    const result = await getJSON("/api/generate", { method: "POST", body: payload() });
+    const result = await getJSON("/api/generate", { method: "POST", body: payload({ staples_from: state.staplesFrom }) });
     if (id !== state.requestId) return; // a newer request is on its way
     const old = state.result?.sheet;
     if (!old || old.width !== result.sheet.width || old.height !== result.sheet.height) state.view = null;
@@ -340,21 +346,43 @@ function renderSheet() {
   const background = svgEl("rect", { class: "sheet-bg", x: 0, y: 0, width: size.width, height: size.height });
   svg.prepend(svgEl("defs", {}, hatch), background);
 
+  const holed = new Set(data.holed.map(([r, c]) => `${r}:${c}`));
   const overlay = svgEl("g", { class: "overlay" });
   for (const p of data.plates) {
     const rect = svgEl("rect", {
-      class: ["plate", p.skipped && "skipped", !p.code && "empty", p.code && "has-code",
+      class: ["plate", p.skipped && "skipped", !p.code && "empty", p.code && "has-code", holed.has(`${p.row}:${p.col}`) && "holed",
         selection.plates.has(`${p.row}:${p.col}`) && "selected"].filter(Boolean).join(" "),
       x: p.x, y: p.y, width: p.w, height: p.h, "data-row": p.row, "data-col": p.col,
     });
     const what = p.skipped ? "skipped for staples" : p.code ?? "empty";
-    rect.append(svgEl("title", {}, `Row ${p.row}, column ${p.col}: ${what}`));
+    rect.append(svgEl("title", {}, `Row ${p.row}, column ${p.col}: ${what}`
+      + (holed.has(`${p.row}:${p.col}`) ? ` (staple hole of ${state.result.other_staples.name})` : "")));
     overlay.append(rect);
   }
   svg.append(overlay);
+  renderOtherStaples(svg, data);
   holder.append(measure.readout);
   applyView();
   renderPlateSelection();
+}
+
+/** The staple holes of the preset picked under Show staples of, and which rings they would spoil. */
+function renderOtherStaples(svg, data) {
+  const other = state.result.other_staples;
+  const info = $("#staples-from-info");
+  info.hidden = !other;
+  if (!other) return;
+  svg.append(svgEl("g", { class: "other-staples" },
+    ...other.holes.map(([x, y, width, height, r]) => svgEl("rect", { x, y, width, height, rx: r }))));
+  const codes = data.plates.filter((p) => p.code && data.holed.some(([r, c]) => r === p.row && c === p.col)).map((p) => p.code);
+  const { width, height } = state.result.sheet;
+  const parts = [codes.length
+    ? `holes in ${codes.length} ring${codes.length === 1 ? "" : "s"}: ${codes.slice(0, 8).join(", ")}${codes.length > 8 ? ` and ${codes.length - 8} more` : ""}`
+    : "no holes in rings with a code"];
+  if (other.sheet.width !== width || other.sheet.height !== height) {
+    parts.push(`its sheet is ${fmt(other.sheet.width)} × ${fmt(other.sheet.height)} mm, lined up at the ${state.result.origin.name}`);
+  }
+  info.textContent = parts.join(" · ");
 }
 
 function renderStats() {
@@ -1127,7 +1155,7 @@ const sync = {
 function snapshot() {
   return {
     settings: readSettings(), codes: $("#codes").value, name: $("#name").value, preset: state.preset,
-    sheet: state.sheet, selecting: selection.on, plates: [...selection.plates],
+    sheet: state.sheet, selecting: selection.on, plates: [...selection.plates], staplesFrom: state.staplesFrom,
   };
 }
 
@@ -1195,7 +1223,7 @@ async function pollWorkspace() {
 /** Show a workspace saved by another device (or by this one before a reload). */
 async function applyWorkspace(saved) {
   if (!saved?.settings) return;
-  if (saved.preset && !(saved.preset in state.presets)) {
+  if ([saved.preset, saved.staplesFrom].some((name) => name && !(name in state.presets))) {
     try {
       state.presets = await getJSON("/api/presets"); // saved on the other device
     } catch {
@@ -1208,6 +1236,7 @@ async function applyWorkspace(saved) {
     if ($("#codes").value !== (saved.codes ?? "")) $("#codes").value = saved.codes ?? "";
     if ($("#name").value !== (saved.name ?? "")) $("#name").value = saved.name ?? "";
     state.preset = saved.preset ?? "";
+    state.staplesFrom = saved.staplesFrom ?? "";
     renderPresets();
     state.sheet = Math.max(0, Number(saved.sheet) || 0);
     selection.plates = new Set(Array.isArray(saved.plates) ? saved.plates : []);
@@ -1360,6 +1389,7 @@ async function init() {
     $("#codes").value = saved.codes ?? "";
     $("#name").value = saved.name ?? "";
     state.preset = saved.preset ?? "";
+    state.staplesFrom = saved.staplesFrom ?? "";
     state.sheet = Math.max(0, Number(saved.sheet) || 0);
     selection.plates = new Set(Array.isArray(saved.plates) ? saved.plates : []);
     selection.on = Boolean(saved.selecting);
@@ -1383,6 +1413,11 @@ async function init() {
     if (state.presets[state.preset]) writeSettings(state.presets[state.preset]);
     state.view = null;
     onChange();
+  });
+  $("#staples-from").addEventListener("change", (e) => {
+    state.staplesFrom = e.target.value;
+    saveLocal();
+    generate();
   });
   $("#preset-save").addEventListener("click", savePreset);
   $("#preset-delete").addEventListener("click", deletePreset);

@@ -113,3 +113,34 @@ def test_margins_per_edge():
 def test_margin_too_big_for_the_columns_warns():
     s, _ = gs.normalize_settings({"columns": 14, "margin_left": 200})
     assert any("larger than the space" in w for w in gs.build_job(["AB1"], s).warnings)
+
+
+def test_staples_of_another_preset(client):
+    presets = gs.load_presets(gs.DEFAULT_PRESETS_FILE)
+    body = {"settings": presets["brunnakke-4alpha/num"], "codes": "1000..1683"}
+    plain = client.post("/api/generate", json=body).get_json()
+    assert plain["other_staples"] is None and plain["sheets"][0]["holed"] == []
+
+    result = client.post("/api/generate", json={**body, "staples_from": "sildemåke"}).get_json()
+    other, _ = gs.normalize_settings(presets["sildemåke"])
+    own = gs.build_job(["A"], other).sheets[0].layers["STAPLES"]
+    holes = result["other_staples"]["holes"]
+    assert len(holes) == len(own)
+    # 621 mm sheet on a 610 mm one, both with X0 Y0 bottom-left: same distances from that corner
+    x0, y0, x1, y1 = gs.shape_bbox(own[0])
+    assert holes[0] == pytest.approx([x0, 610 - y1, x1 - x0, y1 - y0, own[0].radius])
+    assert result["sheets"][0]["svg"] == plain["sheets"][0]["svg"]  # the drawing itself does not change
+
+    inside = {(p["row"], p["col"]) for p in result["sheets"][0]["plates"] if not p["skipped"] and any(
+        x < p["x"] + p["w"] and x + w > p["x"] and y < p["y"] + p["h"] and y + h > p["y"] for x, y, w, h, _ in holes)}
+    assert inside and {tuple(c) for c in result["sheets"][0]["holed"]} == inside
+    gone = client.post("/api/generate", json={**body, "staples_from": "gone"}).get_json()
+    assert gone["other_staples"] is None
+
+
+def test_other_staples_line_up_at_the_origin():
+    big, _ = gs.normalize_settings({"sheet_width": 620, "sheet_height": 640})
+    own = gs.build_job(["A"], big).sheets[0].layers["STAPLES"][0].center
+    for origin, (dx, dy) in {"bottom-left": (0, 0), "top-right": (-20, -40), "center": (-10, -20)}.items():
+        s, _ = gs.normalize_settings({"gcode_origin": origin})
+        assert gs.staples_of(big, s)[0].center == pytest.approx((own[0] + dx, own[1] + dy))
