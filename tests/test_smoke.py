@@ -89,3 +89,27 @@ def test_colours_are_checked_and_kept_in_presets(client):
         gs.normalize_settings({"text_colour": "red"})
     schema = client.get("/api/schema").get_json()
     assert {f["key"]: f["kind"] for f in schema["fields"]}["sheet_colour"] == "colour"
+
+
+def grid_for(**settings):
+    s, _ = gs.normalize_settings({"sheet_width": 600, "sheet_height": 600, "plate_width": 40, "plate_height": 100,
+                                  "margin": 10, **settings})
+    return gs.compute_grid(s)
+
+
+def test_margins_per_edge():
+    g = grid_for()  # no edge has its own margin: centred
+    assert (g.cols, g.rows, g.x0, g.y0) == (14, 5, 20, 50)
+    g = grid_for(margin_left=205, margin_top=130)  # exactly there; the other edges keep the minimum
+    assert (g.cols, g.rows, g.x0, g.y0 + g.height) == (9, 4, 205, 470)
+    g = grid_for(margin_right=0, margin_bottom=0)
+    assert (g.cols, g.x0 + g.width, g.y0) == (14, 600, 0)
+    g = grid_for(margin_left=100, margin_right=50)  # both: centred between them
+    assert (g.cols, g.x0) == (11, 105)
+    with pytest.raises(ValueError, match="No plates fit"):
+        grid_for(margin_left=580)
+
+
+def test_margin_too_big_for_the_columns_warns():
+    s, _ = gs.normalize_settings({"columns": 14, "margin_left": 200})
+    assert any("larger than the space" in w for w in gs.build_job(["AB1"], s).warnings)
