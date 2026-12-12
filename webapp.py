@@ -140,9 +140,24 @@ def remember(job: gs.Job, data: dict, name: str, action: str) -> None:
                      str(data.get("preset") or ""), vars(job.settings), action)
 
 
-def snap_targets(job: gs.Job, sheet: gs.Sheet) -> dict:
+def other_staples(job: gs.Job, data: dict) -> tuple[str, gs.SimpleNamespace | None, list[gs.Shape]]:
+    """The staple holes of another preset to show in the preview (staples_from), for using a stapled sheet again:
+    the preset's name, its settings and the holes. A preset that no longer exists shows nothing."""
+    name = str(data.get("staples_from") or "")
+    raw = gs.load_presets().get(name)
+    if raw is None:
+        return "", None, []
+    try:
+        settings, _ = gs.normalize_settings(raw)
+        return name, settings, gs.staples_of(settings, job.settings)
+    except ValueError as exc:  # don't lose the preview over it
+        job.warnings.append(f"Cannot show the staples of {name}: {exc}")
+        return "", None, []
+
+
+def snap_targets(job: gs.Job, sheet: gs.Sheet, extra: list[gs.Shape] | tuple = ()) -> dict:
     """What the measuring tool in the preview snaps to, in the preview's coordinates (Y down): points with
-    what they are, and lines."""
+    what they are, and lines. extra: more holes to snap to."""
     s, g = job.settings, job.grid
     H = s.sheet_height
     points: list[tuple[float, float, str]] = [(x, y, "sheet corner") for x in (0, s.sheet_width)
@@ -151,7 +166,7 @@ def snap_targets(job: gs.Job, sheet: gs.Sheet) -> dict:
     points += [(g.x0 + c * g.plate_w, g.y0 + r * g.plate_h, "plate corner")
                for r in range(g.rows + 1) for c in range(g.cols + 1)]
     points += [(p.rect[0] + p.rect[2] / 2, p.rect[1] + p.rect[3] / 2, "plate centre") for p in sheet.plates]
-    for shape in sheet.layers.get("STAPLES", []):
+    for shape in [*sheet.layers.get("STAPLES", []), *extra]:
         if isinstance(shape, gs.Circle):
             points.append((*shape.center, "hole centre"))
         elif isinstance(shape, gs.Slot):
@@ -165,7 +180,8 @@ def snap_targets(job: gs.Job, sheet: gs.Sheet) -> dict:
 
 @app.post("/api/generate")
 def generate():
-    job, _ = job_from_request()
+    job, data = job_from_request()
+    other_name, other, holes = other_staples(job, data)
     height = job.settings.sheet_height
     sheets = []
     for sheet in job.sheets:
@@ -174,9 +190,17 @@ def generate():
                   for p in sheet.plates]
         sheets.append({"number": sheet.number, "svg": gs.sheet_svg(sheet, job.settings, xml_declaration=False),
                        "plates": plates, "codes": sum(p.code is not None for p in sheet.plates),
-                       "snap": snap_targets(job, sheet)})
+                       "holed": [[p.row, p.col] for p in gs.plates_hit(sheet, holes)],
+                       "snap": snap_targets(job, sheet, holes)})
+    staples = None
+    if other:
+        boxes = [(*gs.shape_bbox(hole), hole.radius) for hole in holes]
+        staples = {"name": other_name, "sheet": {"width": other.sheet_width, "height": other.sheet_height},
+                   # x, y (down), width, height, corner radius
+                   "holes": [[round(v, 4) for v in (x0, height - y1, x1 - x0, y1 - y0, r)]
+                             for x0, y0, x1, y1, r in boxes]}
     ox, oy = gs.gcode_origin(job.settings)
-    return jsonify(sheets=sheets, warnings=job.warnings, stats=job.stats,
+    return jsonify(sheets=sheets, warnings=job.warnings, stats=job.stats, other_staples=staples,
                    sheet={"width": job.settings.sheet_width, "height": height},
                    origin={"x": ox, "y": height - oy, "name": gs.ORIGIN_NAMES[job.settings.gcode_origin]},
                    name=gs.default_name(job.codes))
