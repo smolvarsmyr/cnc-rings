@@ -51,7 +51,8 @@
     "cell_leg_spacing": 10,
     "cell_hole_diameter": 3.5,
     "cell_slot_length": 8.5,
-    "dxf_version": "R2000"
+    "dxf_version": "R2000",
+    "gcode_dwell": "G4 P milliseconds"
   },
   "svaner": {
     "sheet_width": 600.0,
@@ -140,7 +141,8 @@
     "gcode_grid_feed": 800.0,
     "gcode_grid_plunge": 300.0,
     "gcode_grid_depth": 0.7,
-    "gcode_grid_step": 0.0
+    "gcode_grid_step": 0.0,
+    "gcode_dwell": "G4 P milliseconds"
   },
   "sildemåke": {
     "sheet_width": 621.0,
@@ -327,7 +329,8 @@
     "gcode_grid_feed": 800.0,
     "gcode_grid_plunge": 300.0,
     "gcode_grid_depth": 0.7,
-    "gcode_grid_step": 0.0
+    "gcode_grid_step": 0.0,
+    "gcode_dwell": "G4 P milliseconds"
   },
   "hettemåke": {
     "sheet_width": 610.0,
@@ -418,7 +421,8 @@
     "gcode_grid_feed": 800.0,
     "gcode_grid_plunge": 300.0,
     "gcode_grid_depth": 0.7,
-    "gcode_grid_step": 0.0
+    "gcode_grid_step": 0.0,
+    "gcode_dwell": "G4 P milliseconds"
   },
   "ravn": {
     "sheet_width": 623.0,
@@ -481,7 +485,7 @@
     "gcode_ramp_angle": 22.5,
     "gcode_direction": "climb",
     "gcode_spinup": 5.0,
-    "gcode_dwell": "G4 P seconds",
+    "gcode_dwell": "G4 P milliseconds",
     "gcode_park_x": null,
     "gcode_park_y": null,
     "gcode_extension": "ngc",
@@ -577,7 +581,7 @@
     "gcode_ramp_angle": 22.5,
     "gcode_direction": "climb",
     "gcode_spinup": 5.0,
-    "gcode_dwell": "G4 P seconds",
+    "gcode_dwell": "G4 P milliseconds",
     "gcode_park_x": null,
     "gcode_park_y": null,
     "gcode_extension": "ngc",
