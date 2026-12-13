@@ -42,6 +42,17 @@ python3 -m venv .venv
   - **Esc** clears the measurement; Esc again turns the tool off.
 - Download the SVG, DXF or G-code of the sheet on screen, or a zip of all sheets. The zip also contains `*_plates.csv`, which lists the sheet, row and column of each code, and `*_settings.json`.
 
+### File names
+
+The names are made from two patterns under *File names*, one for G-code and one for SVG, DXF and DWG, which are saved with the preset. The names the files of the sheet on screen will get are shown below each pattern.
+
+- **Variables** go between braces, like `{preset}` or `{depth}`. Open *Variables* below the pattern for the list with explanations, and click one to put it in at the cursor. The sheet, codes, plate size and date are available for all files; the tool, spindle speed, feed, plunge rate and depths only for G-code.
+- **Example:** `{preset}_{name}_{ops}_{depth}mm_F{feed}_S{rpm}` gives `sildemake_AA01-AA99_text_0.45mm_F1000_S8000.ngc`.
+- **Several values:** when text and grid share a file but not their settings, both values are in the name: `0.2+0.7`.
+- **Empty variables** are left out together with the separator before them.
+- **Characters:** names only contain plain letters, digits and `_ . + -`, which every controller can show, so `å` becomes `a` and a space `_`.
+- **Keeping files apart:** if the pattern leaves them out, the sheet number is added when there are several sheets, the file number when two tools would get the same name, and `selected` for files made with **Select plates**.
+
 ### Carrying on from another device
 
 Every computer, phone or tablet that opens the same installation shares one workspace: the codes, file name, preset, settings, the sheet on screen, and the rings picked under **Select plates**. Changes are saved on the server as you make them, and every open page picks up the newest version within a few seconds, and again as soon as it is brought back to the front. So you can set up a run on the workshop PC and finish it on your phone. Zoom, pan and the measuring tool stay per device.
@@ -63,7 +74,7 @@ Every computer, phone or tablet that opens the same installation shares one work
 ```sh
 .venv/bin/python generate_sheets.py -p "PL series 40x115 (photo)" PL37..PM02
 .venv/bin/python generate_sheets.py -p "PL series 40x115 (photo)" -f codes.txt -s copies=3 -s skip_cells=2:5,2:10
-.venv/bin/python generate_sheets.py -c output/PL37-PM02_settings.json   # repeat an earlier run exactly
+.venv/bin/python generate_sheets.py -c output/svaner_PL37-PM02_settings.json   # repeat an earlier run exactly
 .venv/bin/python generate_sheets.py --list-settings                      # every setting with its default
 ```
 
@@ -156,8 +167,8 @@ The tests generate sheets from every default preset and check the SVG, DXF and w
 The app can also write G-code directly, so you don't need the CAM step. There is one file per tool and sheet, numbered in the order to run them:
 
 ```
-PL37-PM02_sheet01_1_staples_T1.ngc        staple holes, 4 mm end mill
-PL37-PM02_sheet01_2_text+grid_T2.ngc      codes and grid lines, 60° V-bit
+svaner_PL37-PM02_sheet01_1_staples_T1.ngc        staple holes, 4 mm end mill
+svaner_PL37-PM02_sheet01_2_text+grid_T2.ngc      codes and grid lines, 60° V-bit
 ```
 
 The settings are in the folded *G-code* groups at the bottom of the form, and they are saved with presets. The defaults are for cast acrylic:
@@ -190,10 +201,12 @@ The files use only common G-code (G0/G1/G2/G3, M3/M5, G4, M30, comments in paren
 To engrave some rings again (one that went wrong, or a few codes from an earlier sheet), turn on **Select plates** under the preview:
 
 - **Picking rings:** click a ring to pick it or drop it, or use **Select all** and **Select none**. Drag a box over a block of rings to pick them. If every ring in the box is picked already, the box drops them instead, so after **Select all** you can drag out the rings you don't want. Holding Shift while dragging always drops. While you drag, green shows rings that will be picked and red rings that will be dropped. In this mode, right- or middle-drag pans. Picked rings are green. Skipped and empty plates have no ring and can't be picked. Esc, or the button again, leaves the mode.
+- **Single letters:** switch from **Rings** to **Letters** to pick letters one by one, for example one that came out badly. Click a letter or drag a box over several; zoom in first if they are small. For a whole ring, click beside its text or Shift-click it, or switch back to **Rings**. Both can be mixed: what is picked stays when you switch. A ring with all its letters picked counts as a whole ring.
 - **What it changes:** while the mode is on, **G-code**, **View G-code** and **Send to CNC** cover only the picked rings of the sheet on screen.
   - **Contents:** their text, and their plate outlines instead of the whole grid. An edge two picked rings share is cut once, and edges in a line are joined into one cut.
+  - **Single letters** are engraved without the outline of their plate. With only letters picked there are no grid lines at all.
   - **Staple holes** are left out, because they are already drilled.
-  - **File names** are those of the full export with `_selected` added, e.g. `PL37-PM02_sheet01_2_text+grid_T2_selected.ngc`. The header of each file lists the rings it contains.
+  - **File names** are those of the full export with `_selected` added, e.g. `svaner_PL37-PM02_sheet01_2_text+grid_T2_selected.ngc`. The header of each file lists the rings it contains, and for single letters the copy (1 = top) and which letters: `PL37 [1:1] copy 2 = _L_7`.
 - **All sheets (.zip)** always contains the full sheets.
 
 ### Viewing G-code

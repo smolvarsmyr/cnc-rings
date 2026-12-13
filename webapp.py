@@ -44,7 +44,7 @@ def index():
 def schema():
     fields = [{"key": f.key, "default": f.default, "kind": f.kind, "group": f.group, "label": f.label,
                "help": f.help, "choices": list(f.choices), "minimum": f.minimum} for f in gs.FIELDS]
-    return jsonify(fields=fields, fonts=gs.available_fonts(), dwg=gs.dwg_available(),
+    return jsonify(fields=fields, filename_variables={**gs.FILENAME_VARIABLES, **gs.GCODE_FILENAME_VARIABLES}, fonts=gs.available_fonts(), dwg=gs.dwg_available(),
                    layers={name: colour for name, (_, colour) in gs.LAYERS.items()}, version=VERSION[:7])
 
 
@@ -112,12 +112,32 @@ def plates_from_request(job: gs.Job, data: dict) -> set[tuple[int, int]] | None:
     return {(r, c) for r, c in plates if 1 <= r <= job.grid.rows and 1 <= c <= job.grid.cols}
 
 
+def letters_from_request(data: dict) -> set[gs.Letter]:
+    """The single letters picked on plates that are not picked whole, as (row, column, copy, letter)."""
+    try:
+        return {(int(row), int(col), int(copy), int(i)) for row, col, copy, i in data.get("letters") or []}
+    except (TypeError, ValueError):
+        raise ValueError("letters: expected a list of [row, column, copy, letter]") from None
+
+
+def letter_cells(job: gs.Job) -> dict:
+    """Where the letters are, for picking them in the preview: for each code the x range of its letters, measured
+    from the middle of the text before rotating, and the middles of its copies from the plate's top left corner."""
+    s = job.settings
+    rect = (0.0, 0.0, s.plate_width, s.plate_height)
+    return {"height": s.text_height, "angle": s.text_angle, "codes": {
+        code: {"cells": [[round(a, 3), round(b, 3)] for a, b in shape.cells],
+               "centres": [[round(x, 3), round(s.plate_height - y, 3)] for x, y in gs.text_centres(rect, shape.height, s)]}
+        for code, shape in job.shapes.items()}}
+
+
 def sheet_files_from_request(job: gs.Job, data: dict, name: str, fmt: str) -> tuple[int, dict[str, bytes]]:
     number = int(data.get("sheet") or 1)
     if not 1 <= number <= len(job.sheets):
         raise ValueError(f"There is no sheet {number}")
     plates = plates_from_request(job, data) if fmt == "gcode" else None
-    files = gs.sheet_files(job, job.sheets[number - 1], name, {fmt}, plates)
+    letters = letters_from_request(data) if plates is not None else set()
+    files = gs.sheet_files(job, job.sheets[number - 1], name, {fmt}, plates, letters)
     if not files and fmt == "gcode":
         raise ValueError("There is no G-code to export: tick Export for at least one of the G-code operations")
     return number, files
@@ -131,6 +151,7 @@ def job_from_request() -> tuple[gs.Job, dict]:
     codes = gs.parse_codes(data.get("codes", ""), settings.range_skip_letters)
     job = gs.build_job(codes, settings)
     job.warnings[:0] = warnings
+    job.preset = str(data.get("preset") or "").strip()
     return job, data
 
 
@@ -183,6 +204,7 @@ def generate():
     job, data = job_from_request()
     other_name, other, holes = other_staples(job, data)
     height = job.settings.sheet_height
+    name = name_from_request(job, data)
     sheets = []
     for sheet in job.sheets:
         plates = [{"row": p.row, "col": p.col, "code": p.code, "skipped": p.skipped,
@@ -190,6 +212,8 @@ def generate():
                   for p in sheet.plates]
         sheets.append({"number": sheet.number, "svg": gs.sheet_svg(sheet, job.settings, xml_declaration=False),
                        "plates": plates, "codes": sum(p.code is not None for p in sheet.plates),
+                       "files": {"filename_gcode": gs.gcode_filenames(job, sheet, name),
+                                 "filename_drawing": [gs.drawing_stem(job, sheet, name) + ".svg"]},
                        "holed": [[p.row, p.col] for p in gs.plates_hit(sheet, holes)],
                        "snap": snap_targets(job, sheet, holes)})
     staples = None
@@ -200,7 +224,7 @@ def generate():
                    "holes": [[round(v, 4) for v in (x0, height - y1, x1 - x0, y1 - y0, r)]
                              for x0, y0, x1, y1, r in boxes]}
     ox, oy = gs.gcode_origin(job.settings)
-    return jsonify(sheets=sheets, warnings=job.warnings, stats=job.stats, other_staples=staples,
+    return jsonify(sheets=sheets, warnings=job.warnings, stats=job.stats, other_staples=staples, letters=letter_cells(job),
                    sheet={"width": job.settings.sheet_width, "height": height},
                    origin={"x": ox, "y": height - oy, "name": gs.ORIGIN_NAMES[job.settings.gcode_origin]},
                    name=gs.default_name(job.codes))
@@ -213,7 +237,7 @@ def download():
     fmt = data.get("format", "zip")
     if fmt == "zip":
         formats = {"svg", "dxf", "gcode"} | ({"dwg"} if data.get("dwg") and gs.dwg_available() else set())
-        payload, filename = gs.zip_files(gs.job_files(job, name, formats)), f"{name}.zip"
+        payload, filename = gs.zip_files(gs.job_files(job, name, formats)), f"{gs.export_name(job, name)}.zip"
         remember(job, data, name, "All sheets (.zip)")
     elif fmt in ("svg", "dxf", "dwg", "gcode"):
         number, files = sheet_files_from_request(job, data, name, fmt)
@@ -224,7 +248,7 @@ def download():
             filename, payload = next(iter(files.items()))
         else:  # one G-code file per tool
             suffix = "_selected" if selected else ""
-            payload, filename, fmt = gs.zip_files(files), f"{name}_sheet{number:02d}_gcode{suffix}.zip", "zip"
+            payload, filename, fmt = gs.zip_files(files), f"{gs.drawing_stem(job, job.sheets[number - 1], name)}_gcode{suffix}.zip", "zip"
     else:
         raise ValueError(f"Unknown format '{fmt}'")
     return Response(payload, mimetype=MIME[fmt], headers={"Content-Disposition": f'attachment; filename="{filename}"'})
