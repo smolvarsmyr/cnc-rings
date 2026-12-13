@@ -103,6 +103,7 @@ function buildForm() {
     }
     container.append(fieldRow(f));
     if (f.kind === "cells") container.append(patternHelper());
+    if (f.kind === "filename") container.append(filenameHelper(f));
   }
 }
 
@@ -128,11 +129,42 @@ function fieldRow(f) {
     });
   }
   const unit = f.kind === "mm" || f.kind === "auto_mm" ? el("span", { class: "unit" }, "mm") : null;
-  const classes = ["field", f.kind === "bool" && "check", f.kind === "cells" && "wide"].filter(Boolean);
+  const classes = ["field", f.kind === "bool" && "check", (f.kind === "cells" || f.kind === "filename") && "wide"].filter(Boolean);
   return el("div", { class: classes.join(" ") },
     el("label", { class: "name", for: id }, f.label),
     el("span", { class: "control" }, control, unit),
     f.help ? el("p", { class: "help" }, f.help) : null);
+}
+
+/** Under a file name pattern: what the files will be called, and the variables, which a click puts in. */
+function filenameHelper(f) {
+  const buttons = f.choices.map((name) => {
+    const button = el("button", { type: "button", title: `Insert: ${state.schema.filename_variables[name]}` }, `{${name}}`);
+    button.addEventListener("click", () => {
+      const field = input(f.key);
+      field.setRangeText(`{${name}}`, field.selectionStart, field.selectionEnd, "end");
+      field.focus();
+      onChange();
+    });
+    return el("div", {}, button, el("span", {}, state.schema.filename_variables[name]));
+  });
+  const reset = el("button", { type: "button", class: "quiet" }, "Back to the default");
+  reset.addEventListener("click", () => {
+    input(f.key).value = f.default;
+    onChange();
+  });
+  return el("div", { class: "filename-helper" },
+    el("div", { id: `example-${f.key}`, class: "filename-example" }),
+    el("details", {}, el("summary", {}, "Variables"),
+      el("p", { class: "help" }, "Click one to put it in at the cursor."),
+      el("div", { class: "variables" }, ...buttons), reset));
+}
+
+/** Show what the files of the sheet on screen will be called. */
+function renderFilenames() {
+  for (const [key, names] of Object.entries(state.result.sheets[state.sheet].files)) {
+    document.getElementById(`example-${key}`)?.replaceChildren(...names.map((name) => el("div", {}, name)));
+  }
 }
 
 function patternHelper() {
@@ -242,6 +274,7 @@ async function savePreset() {
     state.preset = name;
     renderPresets();
     saveLocal();
+    generate(); // the preset is part of the file names
   } catch (err) {
     showMessages([], err.message);
   }
@@ -253,6 +286,7 @@ async function deletePreset() {
     state.presets = await getJSON(`/api/presets/${encodeURIComponent(state.preset)}`, { method: "DELETE" });
     renderPresets();
     saveLocal();
+    generate(); // the preset is part of the file names
   } catch (err) {
     showMessages([], err.message);
   }
@@ -336,6 +370,7 @@ function renderSheet() {
   const data = sheets[state.sheet];
   const holder = $("#preview");
   holder.innerHTML = data.svg;
+  selection.hover = null; // belongs to the previous result
   const svg = holder.querySelector("svg");
   svg.removeAttribute("width");
   svg.removeAttribute("height");
@@ -360,6 +395,7 @@ function renderSheet() {
     overlay.append(rect);
   }
   svg.append(overlay);
+  renderFilenames();
   renderOtherStaples(svg, data);
   holder.append(measure.readout);
   applyView();
@@ -462,6 +498,7 @@ function setupPreview() {
 
   preview.addEventListener("pointermove", (e) => {
     if (measure.on && !drag?.moved) hoverMeasure(e);
+    if (selection.on && selection.byLetter && !drag) hoverLetter(e);
     if (!drag) return;
     const dx = e.clientX - drag.x;
     const dy = e.clientY - drag.y;
@@ -489,18 +526,20 @@ function setupPreview() {
     if (e.type !== "pointerup" || moved) return;
     if (measure.on) placeMeasurePoint(e);
     else if (!target.classList?.contains("plate")) return;
-    else if (selection.on) toggleSelected(target);
+    else if (selection.on) toggleSelected(target, e);
     else toggleCell(Number(target.dataset.row), Number(target.dataset.col));
   };
   preview.addEventListener("pointerup", endDrag);
   preview.addEventListener("pointercancel", endDrag);
   preview.addEventListener("pointerleave", () => {
+    if (selection.hover) hoverLetter(null);
     if (!measure.on) return;
     measure.hover = null;
     drawMeasure();
   });
-  preview.addEventListener("dblclick", () => {
+  preview.addEventListener("dblclick", (e) => {
     if (measure.on) return; // two clicks are two measuring points
+    if (selection.on && selection.byLetter && e.target.classList?.contains("plate")) return; // two letters
     state.view = null;
     applyView();
   });
@@ -508,66 +547,236 @@ function setupPreview() {
 
 // ---------------------------------------------------------------- selecting plates
 
-// In this mode the G-code of the sheet on screen covers only the picked rings (row:column), without staple holes.
-const selection = { on: false, plates: new Set(), box: null };
+// In this mode the G-code of the sheet on screen covers only what is picked, without staple holes: whole rings
+// (row:column), and single letters (copy:letter, both from 1) of rings that are not picked whole.
+const selection = { on: false, byLetter: false, plates: new Set(), letters: new Map(), box: null, hover: null };
+
+const RINGS_HINT = "Click rings to pick them, or drag a box over a block: it picks them, or drops them when they are all picked already (Shift: always drop); right-drag pans. G-code, View G-code and Send to CNC now cover only their text and outlines (…_selected.ngc); no staple holes.";
+const LETTERS_HINT = "Click letters to pick them, or drag a box over them. Click beside the text, or Shift-click, for the whole ring. Rings picked only in part get no outline in the G-code; right-drag pans.";
 
 const platesWithCode = () => state.result?.sheets[state.sheet]?.plates.filter((p) => p.code) ?? [];
+const plateKey = (p) => `${p.row}:${p.col}`;
 
-/** The request for G-code of the sheet on screen, with the picked rings while selecting. */
+/** All letters of a ring, as copy:letter keys. */
+function lettersOf(p) {
+  const info = state.result.letters.codes[p.code];
+  return info.centres.flatMap((_, copy) => info.cells.map((_, i) => `${copy + 1}:${i + 1}`));
+}
+
+/** The picked letters of a ring: all of them when the ring is picked whole. */
+function pickedLetters(p) {
+  const key = plateKey(p);
+  if (selection.plates.has(key)) return new Set(lettersOf(p));
+  const picked = selection.letters.get(key);
+  return new Set(picked ? lettersOf(p).filter((letter) => picked.has(letter)) : []); // the code may have changed
+}
+
+/** Keep the letters picked in a ring; a ring with all its letters picked counts as picked whole. */
+function setLetters(p, letters) {
+  const key = plateKey(p);
+  selection.plates.delete(key);
+  selection.letters.delete(key);
+  if (letters.size && letters.size === lettersOf(p).length) selection.plates.add(key);
+  else if (letters.size) selection.letters.set(key, letters);
+}
+
+function setRing(p, on) {
+  selection.letters.delete(plateKey(p));
+  if (on) selection.plates.add(plateKey(p));
+  else selection.plates.delete(plateKey(p));
+}
+
+const letterList = () => [...selection.letters].flatMap(([key, letters]) => [...letters].map((letter) => `${key}:${letter}`));
+
+/** Take over a selection saved by another device or before a reload. */
+function loadSelection(saved) {
+  selection.plates = new Set(Array.isArray(saved.plates) ? saved.plates : []);
+  selection.letters = new Map();
+  for (const item of Array.isArray(saved.letters) ? saved.letters : []) {
+    const [row, col, copy, i] = String(item).split(":");
+    const key = `${row}:${col}`;
+    if (!selection.letters.has(key)) selection.letters.set(key, new Set());
+    selection.letters.get(key).add(`${copy}:${i}`);
+  }
+  selection.byLetter = Boolean(saved.byLetter);
+}
+
+/** The request for G-code of the sheet on screen, with what is picked while selecting. */
 function gcodePayload(extra = {}) {
-  const plates = selection.on
-    ? platesWithCode().filter((p) => selection.plates.has(`${p.row}:${p.col}`)).map((p) => [p.row, p.col])
-    : undefined;
-  return payload({ sheet: state.sheet + 1, plates, ...extra });
+  if (!selection.on) return payload({ sheet: state.sheet + 1, ...extra });
+  const whole = (p) => selection.plates.has(plateKey(p));
+  const plates = platesWithCode().filter(whole).map((p) => [p.row, p.col]);
+  const letters = platesWithCode().filter((p) => !whole(p))
+    .flatMap((p) => [...pickedLetters(p)].map((letter) => [p.row, p.col, ...letter.split(":").map(Number)]));
+  return payload({ sheet: state.sheet + 1, plates, letters, ...extra });
+}
+
+/** A mark over one letter, in the preview's coordinates. */
+function letterMark(p, letter, cls = "") {
+  const { height, angle, codes } = state.result.letters;
+  const [copy, i] = letter.split(":").map(Number);
+  const [cx, cy] = codes[p.code].centres[copy - 1];
+  const [x0, x1] = codes[p.code].cells[i - 1];
+  return svgEl("rect", { class: cls, x: x0, y: -height / 2, width: x1 - x0, height,
+    transform: `translate(${p.x + cx} ${p.y + cy}) rotate(${-angle})` });
+}
+
+/** The letter at a point of the preview as { plate, letter }, or null. */
+function letterAt(point) {
+  const p = platesWithCode().find((q) => point.x >= q.x && point.x <= q.x + q.w && point.y >= q.y && point.y <= q.y + q.h);
+  if (!p) return null;
+  const { height, angle, codes } = state.result.letters;
+  const [cos, sin] = [Math.cos(angle * Math.PI / 180), Math.sin(angle * Math.PI / 180)];
+  const { centres, cells } = codes[p.code];
+  for (const [copy, [cx, cy]] of centres.entries()) {
+    const [dx, dy] = [point.x - p.x - cx, p.y + cy - point.y]; // Y up, as the text is laid out
+    const [x, y] = [dx * cos + dy * sin, dy * cos - dx * sin];
+    const i = Math.abs(y) <= height / 2 ? cells.findIndex(([a, b]) => x >= a && x < b) : -1;
+    if (i >= 0) return { plate: p, letter: `${copy + 1}:${i + 1}` };
+  }
+  return null;
+}
+
+/** Marks on picked letters, on those in the box being dragged, and on the one under the pointer. */
+function drawLetterMarks() {
+  const svg = $("#preview svg");
+  if (!svg || !state.result) return;
+  svg.querySelector(".letter-marks")?.remove();
+  if (!selection.on) return;
+  const group = svgEl("g", { class: "letter-marks" });
+  for (const p of platesWithCode()) {
+    const key = plateKey(p);
+    const boxed = selection.box?.letters?.get(key);
+    const whole = selection.plates.has(key);
+    if (!whole && !selection.letters.has(key) && !boxed) continue;
+    const picked = whole ? new Set() : pickedLetters(p);
+    for (const letter of picked) if (!boxed?.has(letter)) group.append(letterMark(p, letter));
+    for (const letter of boxed ?? []) group.append(letterMark(p, letter, selection.box.remove ? "box-remove" : ""));
+  }
+  if (selection.byLetter && selection.hover && !selection.box) {
+    group.append(letterMark(selection.hover.plate, selection.hover.letter, "hover"));
+  }
+  svg.append(group);
+}
+
+function hoverLetter(e) {
+  const svg = $("#preview svg");
+  if (!svg || !state.result) return;
+  const hover = e ? letterAt(new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse())) : null;
+  if (hover?.plate === selection.hover?.plate && hover?.letter === selection.hover?.letter) return;
+  selection.hover = hover;
+  drawLetterMarks();
 }
 
 function renderPlateSelection() {
-  const total = platesWithCode().length;
-  const picked = platesWithCode().filter((p) => selection.plates.has(`${p.row}:${p.col}`)).length;
-  $("#selection-count").textContent = `${picked} of ${total} rings selected`;
+  const plates = platesWithCode();
+  const picked = plates.filter((p) => selection.plates.has(plateKey(p))).length;
+  const partial = new Map(plates.filter((p) => !selection.plates.has(plateKey(p)) && selection.letters.has(plateKey(p)))
+    .map((p) => [plateKey(p), pickedLetters(p).size]).filter(([, count]) => count));
+  const letters = [...partial.values()].reduce((sum, count) => sum + count, 0);
+  $("#selection-count").textContent = `${picked} of ${plates.length} rings selected`
+    + (letters ? `, and ${letters} letter${letters === 1 ? "" : "s"} in ${partial.size} other ring${partial.size === 1 ? "" : "s"}` : "");
   $("#preview").classList.toggle("selecting", selection.on);
   $(".downloads").classList.toggle("selection-active", selection.on);
   $("#selection-bar").hidden = !selection.on;
   $("#preview-hint").hidden = selection.on;
   $("#select-mode").setAttribute("aria-pressed", String(selection.on));
+  $("#pick-rings").setAttribute("aria-pressed", String(!selection.byLetter));
+  $("#pick-letters").setAttribute("aria-pressed", String(selection.byLetter));
+  $("#selection-hint").textContent = selection.byLetter ? LETTERS_HINT : RINGS_HINT;
   document.querySelectorAll("#preview .plate").forEach((rect) => {
-    rect.classList.toggle("selected", selection.plates.has(`${rect.dataset.row}:${rect.dataset.col}`));
+    const key = `${rect.dataset.row}:${rect.dataset.col}`;
+    rect.classList.toggle("selected", selection.plates.has(key));
+    rect.classList.toggle("partial", partial.has(key));
   });
+  drawLetterMarks();
 }
 
 function setSelecting(on) {
   if (on && measure.on) setMeasuring(false);
   selection.on = on;
+  selection.hover = null;
   renderPlateSelection();
   saveLocal();
 }
 
-function toggleSelected(rect) {
-  if (!rect.classList.contains("has-code")) return; // no ring there
-  const key = `${rect.dataset.row}:${rect.dataset.col}`;
-  if (!selection.plates.delete(key)) selection.plates.add(key);
+function setByLetter(on) {
+  selection.byLetter = on;
+  selection.hover = null;
   renderPlateSelection();
   saveLocal();
 }
 
-/** Rings a dragged box touches, as row:column keys. */
+/** A click while selecting: the letter under it, or the ring when picking rings, beside the text or with Shift. */
+function toggleSelected(rect, e) {
+  const plate = platesWithCode().find((p) => p.row === Number(rect.dataset.row) && p.col === Number(rect.dataset.col));
+  if (!plate) return; // no ring there
+  const svg = $("#preview svg");
+  const hit = selection.byLetter && !e.shiftKey
+    ? letterAt(new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse())) : null;
+  if (hit) {
+    const letters = pickedLetters(hit.plate);
+    if (!letters.delete(hit.letter)) letters.add(hit.letter);
+    setLetters(hit.plate, letters);
+  } else {
+    setRing(plate, !selection.plates.has(plateKey(plate)));
+  }
+  renderPlateSelection();
+  saveLocal();
+}
+
+/** Rings a dragged box touches. */
 function platesInBox(x0, y0, x1, y1) {
   const [left, right] = [Math.min(x0, x1), Math.max(x0, x1)];
   const [top, bottom] = [Math.min(y0, y1), Math.max(y0, y1)];
-  return platesWithCode()
-    .filter((p) => p.x < right && p.x + p.w > left && p.y < bottom && p.y + p.h > top)
-    .map((p) => `${p.row}:${p.col}`);
+  return platesWithCode().filter((p) => p.x < right && p.x + p.w > left && p.y < bottom && p.y + p.h > top);
 }
 
-/** While dragging in selection mode: draw the box and mark the rings it will change. It drops them when they
- * are all picked already (or Shift is held), and picks them otherwise. */
+/** Letters a dragged box touches: a map of row:column to the letters, without the rings it has none of. */
+function lettersInBox(x0, y0, x1, y1) {
+  const [left, right] = [Math.min(x0, x1), Math.max(x0, x1)];
+  const [top, bottom] = [Math.min(y0, y1), Math.max(y0, y1)];
+  const { height, angle, codes } = state.result.letters;
+  const [cos, sin] = [Math.cos(angle * Math.PI / 180), Math.sin(angle * Math.PI / 180)];
+  const out = new Map();
+  for (const p of platesInBox(x0, y0, x1, y1)) {
+    const { centres, cells } = codes[p.code];
+    const found = new Set();
+    centres.forEach(([cx, cy], copy) => cells.forEach(([a, b], i) => {
+      const middle = (a + b) / 2; // of the letter along the text; its bounding box when rotated:
+      const [x, y] = [p.x + cx + middle * cos, p.y + cy - middle * sin];
+      const halfW = (Math.abs((b - a) * cos) + Math.abs(height * sin)) / 2;
+      const halfH = (Math.abs((b - a) * sin) + Math.abs(height * cos)) / 2;
+      if (x - halfW < right && x + halfW > left && y - halfH < bottom && y + halfH > top) found.add(`${copy + 1}:${i + 1}`);
+    }));
+    if (found.size) out.set(plateKey(p), found);
+  }
+  return out;
+}
+
+/** While dragging in selection mode: draw the box and mark what it will change. It drops the rings or letters
+ * when they are all picked already (or Shift is held), and picks them otherwise. */
 function dragSelectBox(drag, e) {
   const svg = $("#preview svg");
   const toSvg = (x, y) => new DOMPoint(x, y).matrixTransform(svg.getScreenCTM().inverse());
   drag.start ??= toSvg(drag.x, drag.y);
   const end = toSvg(e.clientX, e.clientY);
-  const keys = platesInBox(drag.start.x, drag.start.y, end.x, end.y);
-  drag.remove = e.shiftKey || (keys.length > 0 && keys.every((key) => selection.plates.has(key)));
+  const corners = [drag.start.x, drag.start.y, end.x, end.y];
+  let rings = platesInBox(...corners);
+  let letters = null;
+  let allPicked;
+  if (selection.byLetter) {
+    letters = lettersInBox(...corners);
+    rings = rings.filter((p) => letters.has(plateKey(p)));
+    allPicked = rings.every((p) => {
+      if (selection.plates.has(plateKey(p))) return true;
+      const picked = pickedLetters(p);
+      return [...letters.get(plateKey(p))].every((letter) => picked.has(letter));
+    });
+  } else {
+    allPicked = rings.every((p) => selection.plates.has(plateKey(p)));
+  }
+  drag.remove = e.shiftKey || (rings.length > 0 && allPicked);
   let rect = svg.querySelector(".select-box");
   if (!rect) {
     rect = svgEl("rect", { class: "select-box" });
@@ -578,23 +787,36 @@ function dragSelectBox(drag, e) {
   rect.setAttribute("y", Math.min(drag.start.y, end.y));
   rect.setAttribute("width", Math.abs(end.x - drag.start.x));
   rect.setAttribute("height", Math.abs(end.y - drag.start.y));
-  selection.box = { keys: new Set(keys), remove: drag.remove };
+  // Rings that change whole are marked as a ring, the letters of others one by one.
+  const whole = new Set(rings.filter((p) => !letters || letters.get(plateKey(p)).size === lettersOf(p).length).map(plateKey));
+  selection.box = { rings, letters: letters && new Map([...letters].filter(([key]) => !whole.has(key))), remove: drag.remove };
   document.querySelectorAll("#preview .plate").forEach((plate) => {
-    const inside = selection.box.keys.has(`${plate.dataset.row}:${plate.dataset.col}`);
+    const inside = whole.has(`${plate.dataset.row}:${plate.dataset.col}`);
     plate.classList.toggle("box-add", inside && !drag.remove);
     plate.classList.toggle("box-remove", inside && drag.remove);
   });
+  if (letters) drawLetterMarks();
 }
 
 function finishSelectBox(apply) {
-  if (apply && selection.box) {
-    for (const key of selection.box.keys) {
-      if (selection.box.remove) selection.plates.delete(key);
-      else selection.plates.add(key);
+  const box = selection.box;
+  selection.box = null;
+  if (apply && box) {
+    for (const p of box.rings) {
+      const some = box.letters?.get(plateKey(p));
+      if (!some) {
+        setRing(p, !box.remove);
+        continue;
+      }
+      const letters = pickedLetters(p);
+      for (const letter of some) {
+        if (box.remove) letters.delete(letter);
+        else letters.add(letter);
+      }
+      setLetters(p, letters);
     }
     saveLocal();
   }
-  selection.box = null;
   $("#preview .select-box")?.remove();
   document.querySelectorAll("#preview .plate").forEach((plate) => plate.classList.remove("box-add", "box-remove"));
   renderPlateSelection();
@@ -602,13 +824,17 @@ function finishSelectBox(apply) {
 
 function setupSelection() {
   $("#select-mode").addEventListener("click", () => setSelecting(!selection.on));
+  $("#pick-rings").addEventListener("click", () => setByLetter(false));
+  $("#pick-letters").addEventListener("click", () => setByLetter(true));
   $("#select-all").addEventListener("click", () => {
-    selection.plates = new Set(platesWithCode().map((p) => `${p.row}:${p.col}`));
+    selection.plates = new Set(platesWithCode().map(plateKey));
+    selection.letters.clear();
     renderPlateSelection();
     saveLocal();
   });
   $("#select-none").addEventListener("click", () => {
     selection.plates.clear();
+    selection.letters.clear();
     renderPlateSelection();
     saveLocal();
   });
@@ -1155,7 +1381,8 @@ const sync = {
 function snapshot() {
   return {
     settings: readSettings(), codes: $("#codes").value, name: $("#name").value, preset: state.preset,
-    sheet: state.sheet, selecting: selection.on, plates: [...selection.plates], staplesFrom: state.staplesFrom,
+    sheet: state.sheet, selecting: selection.on, plates: [...selection.plates],
+    letters: letterList(), byLetter: selection.byLetter, staplesFrom: state.staplesFrom,
   };
 }
 
@@ -1239,7 +1466,7 @@ async function applyWorkspace(saved) {
     state.staplesFrom = saved.staplesFrom ?? "";
     renderPresets();
     state.sheet = Math.max(0, Number(saved.sheet) || 0);
-    selection.plates = new Set(Array.isArray(saved.plates) ? saved.plates : []);
+    loadSelection(saved);
     if (Boolean(saved.selecting) !== selection.on) setSelecting(Boolean(saved.selecting));
   } finally {
     sync.applying = false;
@@ -1335,6 +1562,7 @@ function useHistory(entry, withSettings) {
   }
   state.sheet = 0;
   selection.plates.clear();
+  selection.letters.clear();
   $("#history-dialog").close();
   onChange();
 }
@@ -1391,7 +1619,7 @@ async function init() {
     state.preset = saved.preset ?? "";
     state.staplesFrom = saved.staplesFrom ?? "";
     state.sheet = Math.max(0, Number(saved.sheet) || 0);
-    selection.plates = new Set(Array.isArray(saved.plates) ? saved.plates : []);
+    loadSelection(saved);
     selection.on = Boolean(saved.selecting);
   } else {
     state.preset = Object.keys(state.presets)[0] ?? "";
@@ -1407,7 +1635,7 @@ async function init() {
   $("#form").addEventListener("submit", (e) => e.preventDefault());
   $("#codes-fields").addEventListener("input", changed);
   $("#codes").addEventListener("input", onChange);
-  $("#name").addEventListener("input", saveLocal);
+  $("#name").addEventListener("input", onChange);
   $("#preset").addEventListener("change", (e) => {
     state.preset = e.target.value;
     if (state.presets[state.preset]) writeSettings(state.presets[state.preset]);

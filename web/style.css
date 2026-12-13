@@ -132,6 +132,12 @@ details.group > summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 .field.check .control input { width: auto; }
 .help { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 12px; }
 
+.filename-helper { padding: 2px 0 8px; font-size: 12px; }
+.filename-example { font-family: ui-monospace, monospace; font-size: 11px; overflow-wrap: anywhere; color: var(--muted); margin-bottom: 4px; }
+.filename-helper summary { cursor: pointer; color: var(--accent); }
+.filename-helper .variables { display: grid; gap: 4px; margin: 6px 0; }
+.filename-helper .variables div { display: grid; grid-template-columns: 92px 1fr; gap: 8px; align-items: center; color: var(--muted); }
+.filename-helper .variables button { font-family: ui-monospace, monospace; font-size: 11px; padding: 2px 4px; }
 .pattern { display: grid; grid-template-columns: 1fr 1fr auto auto; gap: 6px; align-items: end; padding: 4px 0; }
 .pattern label { display: flex; flex-direction: column; min-width: 0; font-size: 12px; color: var(--muted); }
 .pattern input { width: 100%; }
@@ -196,6 +202,13 @@ details.group > summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 .preview.selecting .plate { cursor: default; }
 .preview.selecting .plate.has-code { cursor: pointer; }
 .preview.selecting .plate.has-code:not(.selected) { fill: rgba(0, 0, 0, .45); }
+.preview.selecting .plate.partial:not(.selected) { fill: rgba(34, 197, 94, .06); stroke: #22c55e; stroke-width: 1; stroke-dasharray: 3 2; }
+.preview .letter-marks { pointer-events: none; display: none; }
+.preview.selecting .letter-marks { display: inline; }
+.preview .letter-marks rect { fill: rgba(34, 197, 94, .4); stroke: #22c55e; stroke-width: .4; }
+.preview .letter-marks rect.hover { fill: rgba(34, 197, 94, .15); stroke-dasharray: 1 .6; }
+.preview .letter-marks rect.box-remove { fill: rgba(248, 113, 113, .5); stroke: #f87171; }
+.pick-what { display: inline-flex; gap: 4px; }
 .preview.selecting .plate.selected { fill: rgba(34, 197, 94, .22); stroke: #22c55e; stroke-width: 1.5; }
 .selection-active :is([data-download="gcode"], #view-gcode, #smb-send) { outline: 2px solid #22c55e; outline-offset: 1px; }
 .preview.selecting svg { cursor: crosshair; }

@@ -34,6 +34,7 @@ import string
 import sys
 import tempfile
 import textwrap
+import time
 import zipfile
 from collections import Counter
 from dataclasses import dataclass, field
@@ -71,7 +72,7 @@ LAYERS = {
 class Field:
     key: str
     default: Any
-    kind: str  # mm | number | int | bool | choice | font | text | auto_mm | cells | colour
+    kind: str  # mm | number | int | bool | choice | font | text | auto_mm | cells | colour | filename
     group: str
     label: str
     help: str = ""
@@ -103,6 +104,33 @@ def _gcode_fields(op: str, group: str, tool: int, name: str, rpm: int, feed: flo
         Field(p + "step", step, "mm", group, "Depth per pass", "0 = the full depth in one pass.", minimum=0),
     ]
 
+
+# What can be used as {variable} in the file name patterns, with an explanation for the page.
+FILENAME_VARIABLES = {
+    "preset": "name of the preset",
+    "name": "File name under Codes, or the first and last code",
+    "first": "first code on the sheet",
+    "last": "last code on the sheet",
+    "codes": "number of codes on the sheet",
+    "sheet": "sheet number (01)",
+    "sheets": "number of sheets",
+    "plate": "plate size in mm (40x115)",
+    "copies": "copies per plate",
+    "date": "today (2026-01-31)",
+    "time": "time of the export (1430)",
+}
+GCODE_FILENAME_VARIABLES = {
+    "number": "number of the file in the order to run them",
+    "ops": "what it cuts (staples, text, grid)",
+    "tool": "tool number",
+    "tool_name": "tool name",
+    "rpm": "spindle speed",
+    "feed": "feed rate, mm/min",
+    "plunge": "plunge rate, mm/min",
+    "depth": "cut depth, mm",
+    "step": "depth per pass, mm (0 = one pass)",
+    "selected": "the word selected, for files made with Select plates",
+}
 
 FIELDS = (
     Field("sheet_width", 600.0, "mm", "Sheet", "Sheet width", minimum=1),
@@ -176,6 +204,13 @@ FIELDS = (
 
     Field("dxf_version", "R2000", "choice", "Output", "DXF version",
           "R2000 works in VCarve and FreeCAD; R12 for very old software.", ("R12", "R2000", "R2010", "R2018")),
+
+    Field("filename_gcode", "{preset}_{name}_sheet{sheet}_{number}_{ops}_T{tool}_{selected}", "filename", "File names",
+          "G-code files", "Text with {variables}, without the extension. A variable that is empty is left out "
+          "together with the separator before it. When a file cuts several things with different values, they are "
+          "joined: 0.2+0.7.", (*FILENAME_VARIABLES, *GCODE_FILENAME_VARIABLES)),
+    Field("filename_drawing", "{preset}_{name}_sheet{sheet}", "filename", "File names", "SVG, DXF and DWG files", "",
+          tuple(FILENAME_VARIABLES)),
 
     Field("gcode_safe_z", 5.0, "mm", "G-code", "Safe height",
           "For all moves between cuts. Z0 is the top of the material.", minimum=0.5),
@@ -271,6 +306,15 @@ def _coerce(f: Field, value: Any) -> Any:
         return match
     if f.kind == "cells":
         return parse_cells(value)
+    if f.kind == "filename":
+        pattern = str(value or "").strip() or f.default
+        for variable in re.findall(r"\{([^{}]*)\}", pattern):
+            if variable not in f.choices:
+                raise ValueError(f"{f.label}: there is no variable {{{variable}}} for these files; "
+                                 f"use {', '.join(f.choices)}")
+        if re.search(r"[{}]", re.sub(r"\{[^{}]*\}", "", pattern)):
+            raise ValueError(f"{f.label}: a {{ or }} is missing its other half")
+        return pattern
     if f.kind == "colour":
         colour = str(value).strip().lower()
         if re.fullmatch(r"#[0-9a-f]{3}", colour):
@@ -391,6 +435,8 @@ def expand_range(first: str, last: str, skip_letters: str = "") -> list[str]:
 class Polylines:
     lines: list[Polyline]
     closed: bool = False
+    copy: int = 0  # for text: which copy on the plate, 1 = top
+    letters: list[int] = field(default_factory=list)  # for text: which letter of the code each line is part of, from 1
 
 
 @dataclass
@@ -431,6 +477,9 @@ class Grid:
         return (self.x0 + (col - 1) * self.plate_w, self.y0 + (row - 1) * self.plate_h, self.plate_w, self.plate_h)
 
 
+Letter = tuple[int, int, int, int]  # plate row, plate column, copy on the plate (1 = top), letter of the code (from 1)
+
+
 @dataclass
 class Plate:
     row: int
@@ -455,6 +504,8 @@ class Job:
     sheets: list[Sheet]
     warnings: list[str] = field(default_factory=list)
     stats: dict[str, Any] = field(default_factory=dict)
+    shapes: dict[str, CodeShape] = field(default_factory=dict)  # code -> its text
+    preset: str = ""  # name of the preset the settings came from, for the file names
 
 
 @dataclass
@@ -462,6 +513,8 @@ class CodeShape:
     strokes: list[Polyline]  # centred on (0, 0), already rotated
     width: float  # size of the rotated text box along X
     height: float  # and along Y
+    cells: list[tuple[float, float]]  # from x to x of each letter, before rotating
+    letters: list[int]  # the letter each stroke is part of, from 1
 
 
 def available_space(s: SimpleNamespace) -> tuple[float, float]:
@@ -501,8 +554,11 @@ def shape_code(code: str, s: SimpleNamespace, font: StrokeFont) -> tuple[CodeSha
     strokes = [rotate([(x - cx, y - cy) for x, y in stroke], s.text_angle) for stroke in strokes]
     w, h = xmax - xmin, s.text_height
     a = math.radians(s.text_angle)
+    cells = font.cells(code, s.text_height, s.width_scale, s.letter_spacing)
     return CodeShape(strokes, abs(w * math.cos(a)) + abs(h * math.sin(a)),
-                     abs(w * math.sin(a)) + abs(h * math.cos(a))), missing
+                     abs(w * math.sin(a)) + abs(h * math.cos(a)),
+                     [(x0 - cx, x1 - cx) for x0, x1, _ in cells],
+                     [i for i, (_, _, n) in enumerate(cells, 1) for _ in range(n)]), missing
 
 
 def text_block_height(s: SimpleNamespace, row_height: float) -> float:
@@ -721,8 +777,9 @@ def build_job(codes: list[str], s: SimpleNamespace, font: StrokeFont | None = No
         text: list[Shape] = []
         for (row, col), code in assigned.items():
             sh = shapes[code]
-            for cx, cy in text_centres(grid.plate_rect(row, col), sh.height, s):
-                text.append(Polylines([[(x + cx, y + cy) for x, y in stroke] for stroke in sh.strokes]))
+            for copy_, (cx, cy) in enumerate(text_centres(grid.plate_rect(row, col), sh.height, s), 1):
+                text.append(Polylines([[(x + cx, y + cy) for x, y in stroke] for stroke in sh.strokes],
+                                      copy=copy_, letters=sh.letters))
         plates = [Plate(r, c, grid.plate_rect(r, c), assigned.get((r, c)), (r, c) in skip_all)
                   for r in range(1, grid.rows + 1) for c in range(1, grid.cols + 1)]
         sheets.append(Sheet(number, plates, {**static, "TEXT": text}))
@@ -741,7 +798,7 @@ def build_job(codes: list[str], s: SimpleNamespace, font: StrokeFont | None = No
         "widest_text": round(max((sh.width for sh in shapes.values()), default=0.0), 3),
         "room_for_text": room_w,
     }
-    return Job(s, codes, grid, sheets, warnings, stats)
+    return Job(s, codes, grid, sheets, warnings, stats, shapes)
 
 
 # --------------------------------------------------------------------------
@@ -859,7 +916,46 @@ def dwg_bytes(doc) -> bytes:
 
 
 def safe_name(name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("._") or "rings"
+    return re.sub(r"[^A-Za-z0-9_.+-]+", "_", name.translate(_FILENAME_CHARS)).strip("._") or "rings"
+
+
+_FILENAME_CHARS = str.maketrans({"æ": "ae", "ø": "o", "å": "a", "Æ": "AE", "Ø": "O", "Å": "A", "ä": "a", "ö": "o",
+                                 "Ä": "A", "Ö": "O", "°": "deg"})
+MAX_FILENAME = 150  # characters, without the extension
+
+
+def file_stem(job: Job, sheet: Sheet, name: str, pattern: str, selected: bool = False, **values: Any) -> str:
+    """A file name from a pattern, without the extension. values: the variables only G-code files have.
+
+    What keeps files apart is added when the pattern leaves it out: the sheet number when there are more sheets,
+    and "selected", so the G-code for a few rings never replaces that of the whole sheet."""
+    s = job.settings
+    codes = [p.code for p in sheet.plates if p.code]
+    now = time.localtime()
+    values = {"preset": job.preset, "name": name, "first": codes[0] if codes else "", "last": codes[-1] if codes else "",
+              "codes": len(codes), "sheet": f"{sheet.number:02d}", "sheets": len(job.sheets),
+              "plate": f"{_num(s.plate_width)}x{_num(s.plate_height)}", "copies": s.copies,
+              "date": time.strftime("%Y-%m-%d", now), "time": time.strftime("%H%M", now),
+              "selected": "selected" if selected else "", **values}
+    if len(job.sheets) > 1 and "{sheet}" not in pattern:
+        pattern += "_sheet{sheet}"
+    if "{selected}" not in pattern:
+        pattern += "_{selected}"
+    text = re.sub(r"\{(\w+)\}", lambda m: str(values[m[1]]).strip() or "\0", pattern)
+    text = re.sub(r"[ _.-]*\0", "", text).lstrip(" _.-")
+    stem = safe_name(text or name)
+    if len(stem) > MAX_FILENAME:
+        raise ValueError(f"The file name is {len(stem)} characters long, at most {MAX_FILENAME} are allowed: {stem}")
+    return stem
+
+
+def drawing_stem(job: Job, sheet: Sheet, name: str) -> str:
+    return file_stem(job, sheet, name, job.settings.filename_drawing)
+
+
+def export_name(job: Job, name: str) -> str:
+    """For the files of a whole export: the zip, the plate list and the settings."""
+    return safe_name(f"{job.preset}_{name}" if job.preset else name)
 
 
 def default_name(codes: list[str]) -> str:
@@ -869,10 +965,11 @@ def default_name(codes: list[str]) -> str:
 
 
 def sheet_files(job: Job, sheet: Sheet, name: str, formats: set[str],
-                plates: set[tuple[int, int]] | None = None) -> dict[str, bytes]:
-    stem = f"{name}_sheet{sheet.number:02d}"
+                plates: set[tuple[int, int]] | None = None,
+                letters: set[Letter] = frozenset()) -> dict[str, bytes]:
     title = f"{name} - sheet {sheet.number} of {len(job.sheets)}"
     files = {}
+    stem = drawing_stem(job, sheet, name) if formats - {"gcode"} else ""
     if "svg" in formats:
         files[f"{stem}.svg"] = sheet_svg(sheet, job.settings, title).encode("utf-8")
     if formats & {"dxf", "dwg"}:
@@ -882,7 +979,7 @@ def sheet_files(job: Job, sheet: Sheet, name: str, formats: set[str],
         if "dwg" in formats:
             files[f"{stem}.dwg"] = dwg_bytes(doc)
     if "gcode" in formats:
-        files.update(sheet_gcode(job, sheet, stem, title, plates))
+        files.update(sheet_gcode(job, sheet, name, title, plates, letters))
     return files
 
 
@@ -898,8 +995,9 @@ def job_files(job: Job, name: str, formats: set[str]) -> dict[str, bytes]:
         for p in sheet.plates:
             if p.code is not None:
                 writer.writerow([sheet.number, p.row, p.col, p.code])
+    name = export_name(job, name)
     files[f"{name}_plates.csv"] = table.getvalue().encode("utf-8")
-    record = {"codes": job.codes, "settings": vars(job.settings)}
+    record = {"codes": job.codes, "preset": job.preset, "settings": vars(job.settings)}
     files[f"{name}_settings.json"] = (json.dumps(record, indent=2) + "\n").encode("utf-8")
     return files
 
@@ -1327,41 +1425,104 @@ def _gcode_program(job: Job, sheet: Sheet, title: str, tool: int, ops: list[tupl
     return "\n".join(head + g.lines) + "\n"
 
 
-def sheet_gcode(job: Job, sheet: Sheet, stem: str, title: str,
-                plates: set[tuple[int, int]] | None = None) -> dict[str, bytes]:
-    """One file per tool, in the order of GCODE_OPS; operations sharing a tool number share a file.
+def _picked_text(job: Job, sheet: Sheet, plates: set[tuple[int, int]], letters: set[Letter]) -> list[Shape]:
+    """The text of whole plates, and of other plates only the given letters."""
+    out: list[Shape] = []
+    for shape in sheet.layers.get("TEXT", []):
+        row, col = _plate_of(job.grid, shape)
+        if (row, col) in plates:
+            out.append(shape)
+            continue
+        lines = [line for line, i in zip(shape.lines, shape.letters) if (row, col, shape.copy, i) in letters]
+        if lines:
+            out.append(Polylines(lines, copy=shape.copy))
+    return out
 
-    With plates, only the text and the plate outlines of those plates (row, column), for engraving some rings
-    again: the staple holes are left out, and the files are named as the full ones with _selected added."""
+
+def _picked_names(sheet: Sheet, plates: set[tuple[int, int]], letters: set[Letter]) -> list[str]:
+    """What is picked, for the header of the file: PL37 (1:1), or PL37 (1:1) copy 2 = _L_7 for some letters."""
+    copies: dict[tuple[int, int, int], set[int]] = {}
+    for row, col, copy_, i in letters:
+        copies.setdefault((row, col, copy_), set()).add(i)
+    names = []
+    for p in sheet.plates:
+        if not p.code:
+            continue
+        if (p.row, p.col) in plates:
+            names.append(f"{p.code} ({p.row}:{p.col})")
+            continue
+        for (_, _, copy_), picked in sorted(c for c in copies.items() if c[0][:2] == (p.row, p.col)):
+            mask = "".join(ch if i in picked else "_" for i, ch in enumerate(p.code, 1))
+            names.append(f"{p.code} ({p.row}:{p.col}) copy {copy_} = {mask}")
+    return names
+
+
+def _gcode_groups(job: Job, sheet: Sheet) -> list[tuple[int, int, list[tuple[str, str, str]]]]:
+    """The G-code files of a sheet as (file number, tool, operations): operations with the same tool share one."""
     s = job.settings
     groups: dict[int, list[tuple[str, str, str]]] = {}
     for op, layer, label in GCODE_OPS:
         if getattr(s, f"gcode_{op}_enabled") and sheet.layers.get(layer):
             groups.setdefault(getattr(s, f"gcode_{op}_tool"), []).append((op, layer, label))
-    suffix = ""
+    return [(number, tool, ops) for number, (tool, ops) in enumerate(groups.items(), 1)]
+
+
+def _gcode_filenames(job: Job, sheet: Sheet, name: str, groups: list[tuple[int, int, list[tuple[str, str, str]]]],
+                     selected: bool = False) -> list[str]:
+    """A name for each of these files; the file number is added when the pattern gives two of them the same."""
+    s = job.settings
+    stems = []
+    for number, tool, ops in groups:
+        o = [_op_settings(s, op) for op, _, _ in ops]
+
+        def joined(values: list[str]) -> str:
+            return "+".join(dict.fromkeys(values))
+
+        stems.append(file_stem(
+            job, sheet, name, s.filename_gcode, selected, number=number, ops="+".join(op for op, _, _ in ops), tool=tool,
+            tool_name=joined([x.tool_name for x in o if x.tool_name]),
+            **{key: joined([_num(getattr(x, key)) for x in o]) for key in ("rpm", "feed", "plunge", "depth", "step")}))
+    counts = Counter(stem.lower() for stem in stems)  # Windows shares ignore case
+    return [f"{stem}_{number}" + f".{s.gcode_extension}" if counts[stem.lower()] > 1 else f"{stem}.{s.gcode_extension}"
+            for stem, (number, _, _) in zip(stems, groups)]
+
+
+def gcode_filenames(job: Job, sheet: Sheet, name: str) -> list[str]:
+    """What the G-code files of a whole sheet will be called."""
+    return _gcode_filenames(job, sheet, name, _gcode_groups(job, sheet))
+
+
+def sheet_gcode(job: Job, sheet: Sheet, name: str, title: str, plates: set[tuple[int, int]] | None = None,
+                letters: set[Letter] = frozenset()) -> dict[str, bytes]:
+    """One file per tool, in the order of GCODE_OPS; operations sharing a tool number share a file.
+
+    With plates, only the text and the plate outlines of those plates (row, column), for engraving some rings
+    again: the staple holes are left out, and the files are named as the full ones with "selected" in the name.
+    letters adds single letters of other plates, without the outlines of those plates."""
+    groups = _gcode_groups(job, sheet)  # numbered as in the full export
     if plates is not None:
-        if not plates:
-            raise ValueError("Select at least one plate to make G-code for")
+        letters = {letter for letter in letters if letter[:2] not in plates}
+        if not plates and not letters:
+            raise ValueError("Select at least one plate or letter to make G-code for")
         sheet = Sheet(sheet.number, sheet.plates, {
-            "TEXT": [shape for shape in sheet.layers.get("TEXT", []) if _plate_of(job.grid, shape) in plates],
+            "TEXT": _picked_text(job, sheet, plates, letters),
             "GRID": plate_edges(job.grid, plates),
         })
-        codes = [f"{p.code} ({p.row}:{p.col})" for p in sheet.plates if (p.row, p.col) in plates and p.code]
-        title += f": {len(plates)} selected plate{'s' if len(plates) > 1 else ''}"
-        suffix = "_selected"
+        codes = _picked_names(sheet, plates, letters)
+        counts = [f"{len(picked)} {what}{'s' if len(picked) > 1 else ''}"
+                  for picked, what in ((plates, "plate"), (letters, "letter")) if picked]
+        title += f": selected {' and '.join(counts)}"
+        groups = [(number, tool, [o for o in ops if sheet.layers.get(o[1])]) for number, tool, ops in groups]
+        groups = [group for group in groups if group[2]]
     files = {}
-    for number, (tool, ops) in enumerate(groups.items(), 1):  # numbered as in the full export
-        ops = [o for o in ops if sheet.layers.get(o[1])]
-        if not ops:
-            continue
-        what = "+".join(op for op, _, _ in ops)
+    for filename, (_, tool, ops) in zip(_gcode_filenames(job, sheet, name, groups, plates is not None), groups):
         label = " and ".join(label for _, _, label in ops)
         program = _gcode_program(job, sheet, f"{title}: {label}", tool, ops)
         if plates is not None:  # which rings these are, in comment lines short enough for any controller
             listed = textwrap.wrap(", ".join(codes) or "none", 60)
             program = "\n".join([program.split("\n", 1)[0], *(_gcode_comment(f"Plates: {line}") for line in listed),
                                  program.split("\n", 1)[1]])
-        files[f"{stem}_{number}_{what}_T{tool}{suffix}.{s.gcode_extension}"] = program.encode("ascii")
+        files[filename] = program.encode("ascii")
     return files
 
 
@@ -1457,6 +1618,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         raw: dict[str, Any] = {}
         config_codes: list[str] = []
+        preset_name = args.preset or ""
         if args.preset:
             presets = load_presets()
             if args.preset not in presets:
@@ -1466,6 +1628,7 @@ def main(argv: list[str] | None = None) -> int:
             data = json.loads(Path(args.config).read_text(encoding="utf-8"))
             if "settings" in data:
                 config_codes = data.get("codes", [])
+                preset_name = preset_name or str(data.get("preset") or "")
                 data = data["settings"]
             raw.update(data)
         for item in args.set:
@@ -1486,6 +1649,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError(f"Unknown format(s): {', '.join(sorted(formats - FORMATS))}")
 
         job = build_job(codes, settings)
+        job.preset = preset_name
         name = safe_name(args.name) if args.name else default_name(codes)
         out_dir = Path(args.out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)

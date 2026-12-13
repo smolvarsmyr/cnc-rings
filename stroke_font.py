@@ -78,6 +78,19 @@ class StrokeFont:
             x += glyph.advance * sx + letter_spacing
         return strokes, missing
 
+    def cells(self, text: str, cap_height: float, width_scale: float = 1.0,
+              letter_spacing: float = 0.0) -> list[tuple[float, float, int]]:
+        """Where each character of ``text`` is in what render() lays out: from x, to x (with half the letter
+        spacing on both sides) and how many of the strokes are its."""
+        sx = cap_height / self.cap_height * width_scale
+        out, x = [], 0.0
+        for ch in text:
+            glyph = self.glyphs.get(ch) or self.glyphs.get(self.fallback) or Glyph(self.cap_height * 0.6, [])
+            width = glyph.advance * sx
+            out.append((x - letter_spacing / 2, x + width + letter_spacing / 2, len(glyph.strokes)))
+            x += width + letter_spacing
+        return out
+
 
 def load_font(path: str | Path) -> StrokeFont:
     path = Path(path)
